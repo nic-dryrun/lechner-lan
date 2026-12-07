@@ -2627,19 +2627,23 @@ function syncSeedLobbyDefault() {
   updateSeedPlanNote();
 }
 
-// Recommend a team size for N players (scaled 2–6). Scoring, in order:
-//   1. Biggest squad closest to the ideal of 4
-//   2. Sizes that divide the roster evenly
-//   3. Team count near what team-size-4 would give
-// Always keeps at least two teams when possible.
+// Recommend a team size for N players (scaled 2–6), tuned for bracket play:
+//   1. Even division of the roster
+//   2. Squads closest to ~3 so there are more teams → deeper double-elim brackets
+//      (e.g. 12 players → 4 teams of 3, not 2 teams of 6)
+//   3. Team size 2 only allowed for rosters of 10 or fewer
+// Ties go to the option with more teams. Always keeps at least two teams.
 function recommendTeamSize(n) {
   let best = null;
   for (let s = 2; s <= 6; s++) {
+    if (s === 2 && n > 10) continue; // duos only make sense on small rosters
     const q = Math.floor(n / s);
     if (q < 2) continue;
     const maxSz = Math.ceil(n / q);
-    const cost = Math.abs(maxSz - 4) * 10 + (n % s === 0 ? 0 : 1) + Math.abs(q - n / 4) * 0.1;
-    if (!best || cost < best.cost) best = { s, cost };
+    const cost = Math.abs(maxSz - 3) * 10 + (n % s === 0 ? 0 : 1);
+    if (!best || cost < best.cost || (cost === best.cost && q > best.q)) {
+      best = { s, cost, q };
+    }
   }
   return best ? best.s : Math.min(6, Math.max(2, n));
 }
