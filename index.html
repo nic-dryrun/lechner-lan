@@ -251,8 +251,11 @@ table.seed-table { border-collapse:collapse; width:100%; font-size:13px; }
     <div class="setup-group" id="seedTeamSizeGroup" style="display:none;">
       <label>Team Size</label>
       <select id="seedTeamSize">
+        <option value="2">2</option>
         <option value="3">3</option>
         <option value="4" selected>4</option>
+        <option value="5">5</option>
+        <option value="6">6</option>
       </select>
     </div>
     <div class="setup-group" id="seedLobbyGroup" style="display:none;">
@@ -2605,15 +2608,40 @@ function buildTeamInputs(count) {
   }
 }
 
-// Show/hide the seeding lobby-setup group and auto-pick split mode when >12 players
+// Owns visibility of ALL seeding-specific setup groups (games, team size, lobbies),
+// auto-picks split mode when >12 players and recommends a team size for the count.
 function syncSeedLobbyDefault() {
   const fmt = document.getElementById('tournamentFormat').value;
-  const grp = document.getElementById('seedLobbyGroup');
-  if (grp) grp.style.display = fmt === 'seeding' ? 'block' : 'none';
-  if (fmt === 'seeding' && parseInt(document.getElementById('participantCount').value) > 12) {
+  const isSeeding = fmt === 'seeding';
+  ['seedGamesGroup', 'seedTeamSizeGroup', 'seedLobbyGroup'].forEach(id => {
+    const g = document.getElementById(id);
+    if (g) g.style.display = isSeeding ? 'block' : 'none';
+  });
+  const count = parseInt(document.getElementById('participantCount').value);
+  if (isSeeding && count > 12) {
     document.getElementById('seedLobbies').value = 'split';
   }
+  if (isSeeding && count >= 2) {
+    document.getElementById('seedTeamSize').value = String(recommendTeamSize(count));
+  }
   updateSeedPlanNote();
+}
+
+// Recommend a team size for N players (scaled 2–6). Scoring, in order:
+//   1. Biggest squad closest to the ideal of 4
+//   2. Sizes that divide the roster evenly
+//   3. Team count near what team-size-4 would give
+// Always keeps at least two teams when possible.
+function recommendTeamSize(n) {
+  let best = null;
+  for (let s = 2; s <= 6; s++) {
+    const q = Math.floor(n / s);
+    if (q < 2) continue;
+    const maxSz = Math.ceil(n / q);
+    const cost = Math.abs(maxSz - 4) * 10 + (n % s === 0 ? 0 : 1) + Math.abs(q - n / 4) * 0.1;
+    if (!best || cost < best.cost) best = { s, cost };
+  }
+  return best ? best.s : Math.min(6, Math.max(2, n));
 }
 
 // Live team-plan preview in the setup panel (seeding format only)
@@ -2647,11 +2675,7 @@ document.getElementById('tournamentFormat').addEventListener('change', (e) => {
     poolGroup.style.display = e.target.value === 'pool' ? 'block' : 'none';
   }
   const isSeeding = e.target.value === 'seeding';
-  const seedGamesGroup = document.getElementById('seedGamesGroup');
-  const seedTeamSizeGroup = document.getElementById('seedTeamSizeGroup');
-  if (seedGamesGroup) seedGamesGroup.style.display = isSeeding ? 'block' : 'none';
-  if (seedTeamSizeGroup) seedTeamSizeGroup.style.display = isSeeding ? 'block' : 'none';
-  syncSeedLobbyDefault();
+  syncSeedLobbyDefault(); // shows/hides games, team size + lobby groups
   const nameLbl = document.querySelector('#teamInputsWrap label');
   if (nameLbl) {
     nameLbl.textContent = isSeeding
@@ -2754,10 +2778,13 @@ function buildMapInputs() {
   }
 }
 
-// Initialize roster picker, team inputs and map inputs on load
+// Initialize roster picker, team inputs and map inputs on load.
+// syncSeedLobbyDefault also runs here so restored form state (e.g. browser
+// remembering a previously selected format after reload) shows the right groups.
 buildRoster();
 buildTeamInputs(parseInt(document.getElementById('participantCount').value));
 buildMapInputs();
+syncSeedLobbyDefault();
 
 document.addEventListener('click', (e) => {
   const matchEl = e.target.closest('.match');
