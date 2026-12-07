@@ -395,6 +395,61 @@ function computePrelim(playerCount) {
            directTeams, overflow };
 }
 
+/**
+ * Map a "real slot" index s (position among teams entering Main R1, ordered so
+ * that full matches come first and bye matches last) to an actual match/slot in
+ * the main winners R1 column.
+ *
+ * F = number of full R1 matches = advancing - mainR1. Slots 0..2F-1 pair into
+ * full matches; slots 2F..A-1 are single occupants (team1) of bye matches that
+ * auto-advance once their partner 'BYE' token is present.
+ */
+function r1SlotFor(prelim, s) {
+  const F = prelim.prelimMatches + prelim.directTeams - prelim.mainR1;
+  if (s < 2 * F) return { match: Math.floor(s / 2), slot: s % 2 === 0 ? 'team1' : 'team2' };
+  return { match: F + (s - 2 * F), slot: 'team1' };
+}
+
+// Mark bye matches in a main-R1 column: their partner slot gets a 'BYE' token.
+function markByeMatches(mainR1Matches, prelim) {
+  const F = prelim.prelimMatches + prelim.directTeams - prelim.mainR1;
+  for (let b = 0; b < prelim.mainR1 - F; b++) {
+    mainR1Matches[F + b].team2 = 'BYE';
+  }
+}
+
+function isEmptySlot(v) { return v === null || v === undefined || v === '' || v === '—'; }
+
+/**
+ * Place a losers-side drop for the prelim path.
+ * canonMatch/canonSlot (optional): preferred slot — prelim losers pair into
+ * Losers R0 by their prelim index. Otherwise: first open slot in Losers R0,
+ * then the first reserved team2 ("dropSlot") scanning rounds in order, then
+ * any empty slot as a last resort. Capacity is exact, so this always fits.
+ */
+function placeLoserDrop(loser, bracket, canonMatch, canonSlot) {
+  if (!loser || loser === 'BYE' || isEmptySlot(loser)) return false;
+  const lAll = bracket.matches.losers;
+  const r0 = lAll.filter(m => m.round === 0);
+  if (canonMatch !== undefined && r0[canonMatch] && isEmptySlot(r0[canonMatch][canonSlot])) {
+    r0[canonMatch][canonSlot] = loser;
+    return true;
+  }
+  for (const m of r0) {
+    if (isEmptySlot(m.team1)) { m.team1 = loser; return true; }
+    if (isEmptySlot(m.team2)) { m.team2 = loser; return true; }
+  }
+  const byRound = [...lAll].sort((a, b) => a.round - b.round);
+  for (const m of byRound) {
+    if (m.dropSlot && isEmptySlot(m.team2)) { m.team2 = loser; return true; }
+  }
+  for (const m of byRound) {
+    if (isEmptySlot(m.team1)) { m.team1 = loser; return true; }
+    if (isEmptySlot(m.team2)) { m.team2 = loser; return true; }
+  }
+  return false;
+}
+
 function generateBracket(playerCount, format, teamNames) {
   const prelim = computePrelim(playerCount);
   const bracketSize = prelim.mainSize; // main winners bracket size (power of 2)
@@ -474,16 +529,15 @@ function generateBracket(playerCount, format, teamNames) {
         prelimMatchesArr[i].team1 = teams[teamPtr++] || null;
         prelimMatchesArr[i].team2 = teams[teamPtr++] || null;
       }
-      // Fill main R1: directTeams get 'BYE' (auto-advance), rest stay empty
+      // Fill main R1: direct teams take real slots (full matches first, bye
+      // matches last); bye-match partners get a 'BYE' token so the incoming
+      // prelim winner auto-advances (see propagateWinner).
       const mainR1MatchesArr = matches.filter(m => m.round === 1);
-      let r1Slot = 0;
       for (let d = 0; d < prelim.directTeams; d++) {
-        mainR1MatchesArr[r1Slot].team1 = teams[teamPtr++] || null;
-        mainR1MatchesArr[r1Slot].team2 = 'BYE';
-        mainR1MatchesArr[r1Slot].winner = mainR1MatchesArr[r1Slot].team1 || null;
-        r1Slot++;
+        const t = r1SlotFor(prelim, d);
+        mainR1MatchesArr[t.match][t.slot] = teams[teamPtr++] || null;
       }
-      // Remaining R1 slots stay null (filled by prelim winners at runtime)
+      markByeMatches(mainR1MatchesArr, prelim);
     }
 
     return {
@@ -536,78 +590,10 @@ function generateBracket(playerCount, format, teamNames) {
   } else {
     // With prelim:
     //   - Winners round 0 = Prelim (prelimMatches matches)
-    //   - Winners round 1 = Main R1 (mainR1 matches, with directTeams as BYE)
+    //   - Winners round 1 = Main R1 (mainR1 matches; direct teams take real
+    //     slots, bye-match partners get 'BYE' tokens)
     //   - Winners round 2..rounds = Main R2..Final
-    //   - Losers: standard losers bracket for `bracketSize` slots,
-    //     but W-R0 (prelim) losers do NOT drop into losers (they're eliminated in prelim
-    //     for double-elim? No — in double-elim they should drop into losers.)
-    //
-    // For simplicity and to match the reference screenshot (which shows prelim
-    // losers going into the losers bracket), we'll:
-    //   - Prelim losers drop into Losers R1 (the first losers round)
-    //   - Main R1 losers drop into Losers R1 as well
-    //
-    // Actually, looking at the reference screenshot more carefully:
-    //   - The 4 prelim matches feed into Winners R2 (4 slots)
-    //   - The 1 direct team also feeds into Winners R2 (1 slot)
-    //   - So Winners R2 has 5 teams? No, that doesn't work for a standard bracket.
-    //
-    // Let me re-examine the reference: 9-team double elim
-    //   - 4 prelim matches (8 teams) -> 4 winners
-    //   - 1 team direct bye
-    //   - Winners R2: 4 matches (8 slots) -> 4 winners from prelim + 4 direct? No.
-    //
-    // Actually the reference shows:
-    //   - Prelim: 4 matches (matches 1-4 in the image)
-    //   - Winners R2: matches 9, 10, 13, 16 (4 matches)
-    //   - So 4 prelim winners + 1 direct = 5 teams feeding into 4 R2 matches?
-    //   - That means one R2 match has a BYE.
-    //
-    // Let me use a simpler approach: treat the prelim as an extra round that
-    // feeds into the standard main R1. The main R1 has mainR1 matches, and
-    // some of its slots are filled by prelim winners, others by direct teams.
-    //
-    // For 9 teams: mainR1 = 4, prelimMatches = 2, directTeams = 1
-    //   - 2 prelim matches -> 2 winners
-    //   - 1 direct team
-    //   - Main R1: 4 matches. 2 slots get prelim winners, 1 slot gets direct team,
-    //     1 slot is empty (BYE).
-    //
-    // Wait, that's only 3 teams for 4 R1 matches. That doesn't work.
-    //
-    // Let me reconsider. The reference screenshot for 9-team double elim shows:
-    //   - 4 prelim matches (leftmost column)
-    //   - 1 team with a direct line to Winners R2
-    //   - Winners R2: 4 matches
-    //   - So 4 prelim winners + 1 direct = 5 teams in 4 R2 matches?
-    //   - No, that's 5 teams for 4 matches. One match must have a BYE.
-    //
-    // Actually, I think the correct interpretation is:
-    //   - Prelim: 4 matches (8 teams) -> 4 winners
-    //   - Direct: 1 team
-    //   - Winners R2: 4 matches. The 4 prelim winners fill 4 slots, and the
-    //     1 direct team fills 1 slot, leaving 1 slot as BYE.
-    //   - But 4 matches * 2 = 8 slots, and we have 5 teams. So 3 slots are BYE.
-    //
-    // This is getting complicated. Let me use a simpler generalization:
-    //   - The prelim round is just an extra column of matches.
-    //   - Prelim winners feed into the FIRST main winners round (R1).
-    //   - Direct teams also feed into R1.
-    //   - R1 has mainR1 matches. The number of teams feeding into R1 is:
-    //     prelimMatches (winners) + directTeams = mainR1 - (mainR1 - prelimMatches - directTeams)
-    //   - For 9 teams: prelimMatches=2, directTeams=1, mainR1=4
-    //     So 2+1=3 teams feed into 4 R1 matches. 1 slot is BYE.
-    //
-    // This is actually the same as the BYE approach, but with a structural
-    // prelim column instead of BYE tokens scattered around.
-    //
-    // Let me just implement it as:
-    //   - Prelim round: prelimMatches matches (real teams)
-    //   - Main R1: mainR1 matches. Some slots filled by prelim winners,
-    //     some by direct teams, some BYE.
-    //   - Main R2..Final: standard
-    //   - Losers: standard for bracketSize slots
-
+    //   - Losers: purpose-built shape with exactly N-2 matches (see below).
     // Winners: round 0 = Prelim, round 1 = Main R1, round 2..rounds = Main R2..Final
     const totalWRounds = rounds + 1; // prelim + main rounds
 
@@ -637,61 +623,77 @@ function generateBracket(playerCount, format, teamNames) {
       prelimMatchesArr[i].team1 = teams[teamPtr++] || null;
       prelimMatchesArr[i].team2 = teams[teamPtr++] || null;
     }
-    // Main R1: direct teams get BYE (auto-advance), rest stay empty (filled by prelim winners)
+    // Fill main R1: direct teams take real slots (full matches first, bye
+    // matches last); bye-match partners get a 'BYE' token so the incoming
+    // prelim winner auto-advances (see propagateWinner).
     const mainR1MatchesArr = matches.winners.filter(m => m.round === 1);
-    let r1Slot = 0;
     for (let d = 0; d < prelim.directTeams; d++) {
-      mainR1MatchesArr[r1Slot].team1 = teams[teamPtr++] || null;
-      mainR1MatchesArr[r1Slot].team2 = 'BYE';
-      mainR1MatchesArr[r1Slot].winner = mainR1MatchesArr[r1Slot].team1 || null;
-      r1Slot++;
+      const t = r1SlotFor(prelim, d);
+      mainR1MatchesArr[t.match][t.slot] = teams[teamPtr++] || null;
     }
-    // Remaining R1 slots stay null (filled by prelim winners at runtime)
+    markByeMatches(mainR1MatchesArr, prelim);
 
-    // Losers bracket shape (with prelim):
-    //   - Losers R1 (round 0): one match per Main R1 match, i.e. mainR1
-    //     matches. Each match holds two drops: the prelim losers of the
-    //     two prelims that feed into that Main R1 match (prelim losers map
-    //     to floor(prelimIdx / 2), which equals floor(mainR1Idx / 2) after
-    //     the standard pairing), plus the Main R1 loser itself (mainR1
-    //     losers also map to floor(mainR1Idx / 2), so each Losers R1 match
-    //     holds one prelim loser + the Main R1 loser — see propagateWinner).
-    //     The power-of-2 formula (bracketSize/4) under-counts when the main
-    //     bracket is smaller than 2x the number of prelim matches
-    //     (e.g. 7 teams -> 3 prelims, mainSize 4 -> formula gives 1, but
-    //     2 are needed).
-    //   - Losers R2 (round 1): receives the W-R2 (main R2) losers. With
-    //     prelim, W round indices are shifted by 1, so the standard drop
-    //     mapping "Losers round R receives Winners round R+1 losers" becomes
-    //     "Losers round R receives W round R+2 losers" after the shift,
-    //     which lands on Losers round R (not R+1 as the power-of-2 formula
-    //     assumes). Hence Losers R2 has mainR1/2 matches.
-    //   - Losers R3..Final (rounds 2..rounds): standard power-of-2
-    //     halving (mainR1/4, ..., 1).
-    const losersR1Count = prelim.mainR1;
-    for (let mIdx = 0; mIdx < losersR1Count; mIdx++) {
-      matches.losers.push(mk(`L-${lId}`, 0));
-      lId++;
+    // Losers bracket (prelim path): exactly N-2 matches; every match eliminates
+    // exactly one team — no walkovers, no dead slots.
+    //   - Early drops (E = prelim losers + full Main-R1 losers) fill round 0,
+    //     paired two-per-match; an odd spill continues into later rounds.
+    //   - Later waves (losers of main rounds 2..log2(M)-1, then the W-Final
+    //     loser) drop into reserved team2 slots ("dropSlot") of later rounds.
+    // Round sizing is greedy: parity rounds when the pending winner count is
+    // odd, equal-length "absorb" rounds while drops remain, halving
+    // consolidation otherwise — always ending in a single final match whose
+    // winner is the losers champion (GF team2).
+    const Ffull = prelim.prelimMatches + prelim.directTeams - prelim.mainR1;
+    const earlyDrops = prelim.prelimMatches + Ffull;
+    const midDrops = prelim.mainSize >= 4 ? prelim.mainSize / 2 - 2 : 0;
+    const lSizes = [];
+    if (prelim.mainSize === 2) {
+      // N=3: Main R1 IS the winners final; its loser is already counted in
+      // earlyDrops. Losers bracket = one match fed directly by those drops.
+      lSizes.push(1);
+    } else {
+      let c0 = Math.floor(earlyDrops / 2);
+      lSizes.push(c0);
+      let pendingW = c0;
+      let pendingD = (earlyDrops % 2) + midDrops + 1; // spill + mid-round losers + W-Final loser
+      while (pendingW > 1 || pendingD > 0) {
+        if (pendingW === 1 && pendingD >= 1) {
+          lSizes.push(1);            // ladder: [winner, drop] — winner continues
+          pendingD--;
+        } else if (pendingW % 2 === 1) {
+          const k = Math.ceil(pendingW / 2);
+          lSizes.push(k);            // parity round; trailing open slot absorbs a drop
+          pendingD -= Math.min(2 * k - pendingW, pendingD);
+          pendingW = k;
+        } else if (pendingD >= pendingW) {
+          lSizes.push(pendingW);     // equal-length absorb: t1 winners, t2 drops
+          pendingD -= pendingW;
+        } else {
+          const k = Math.max(1, Math.floor(pendingW / 2));
+          lSizes.push(k);            // consolidation (halving)
+          pendingW = k;
+        }
+      }
     }
-    // Losers R2..R(rounds-1) (rounds 1..rounds-1): standard halving from
-    // mainR1/2 down to 2.
-    for (let round = 1; round < rounds; round++) {
-      const numMatches = Math.pow(2, rounds - 1 - round);
-      for (let mIdx = 0; mIdx < numMatches; mIdx++) {
+    lSizes.forEach((count, round) => {
+      for (let mIdx = 0; mIdx < count; mIdx++) {
         matches.losers.push(mk(`L-${lId}`, round));
         lId++;
       }
-    }
-    // Losers Final (round `rounds`): 1 match, present when the Losers
-    // SF is a single match (mainSize <= 4) OR when the main bracket has
-    // 8 teams (mainSize 8, Losers SF = 2 matches). For mainSize 8 the
-    // "Losers Final" is the match that the Losers SF feeds into; for
-    // mainSize 4 it's the single Losers SF. Both are needed because the
-    // Grand Final requires a Losers champion, which is the winner of this
-    // Losers Final.
-    if (prelim.mainSize <= 4 || prelim.mainSize === 8) {
-      matches.losers.push(mk(`L-${lId}`, rounds));
-      lId++;
+    });
+    // Mark reserved drop slots: equal-length rounds take drops in team2
+    // (team1 is fed by losers propagation); parity rounds leave one trailing
+    // open team2 for a drop.
+    for (let r = 1; r < lSizes.length; r++) {
+      const prev = lSizes[r - 1], cur = lSizes[r];
+      const roundMatches = matches.losers.filter(m => m.round === r);
+      if (prev === cur) {
+        roundMatches.forEach(m => { m.dropSlot = true; });
+      } else if (prev % 2 === 1 && 2 * cur - prev > 0) {
+        const openPos = prev; // winners fill positions 0..prev-1 sequentially
+        const mi = Math.floor(openPos / 2);
+        if (roundMatches[mi]) roundMatches[mi].dropSlot = true;
+      }
     }
   }
 
@@ -2223,14 +2225,20 @@ function propagateWinner(match, winner) {
     const matchIndexInRound = roundMatches.indexOf(match);
 
     if (match.isPrelim) {
-      // Prelim winner feeds into Main R1 (round 1)
+      // Prelim winner i takes real slot directTeams+i in Main R1: full matches
+      // first, bye matches last. If the partner slot is a 'BYE', auto-advance
+      // and cascade the win into the next round.
       const mainR1Matches = nextMatches;
       const directTeams = bracket.prelim ? bracket.prelim.directTeams : 0;
-      const r1Idx = directTeams + Math.floor(matchIndexInRound / 2);
-      const slot = matchIndexInRound % 2 === 0 ? 'team1' : 'team2';
-      if (mainR1Matches[r1Idx]) {
-        if (mainR1Matches[r1Idx][slot] === null || mainR1Matches[r1Idx][slot] === '—' || mainR1Matches[r1Idx][slot] === '') {
-          mainR1Matches[r1Idx][slot] = winner;
+      const s = directTeams + matchIndexInRound;
+      const t = r1SlotFor(bracket.prelim, s);
+      const target = mainR1Matches[t.match];
+      if (target && isEmptySlot(target[t.slot])) {
+        target[t.slot] = winner;
+        const partner = t.slot === 'team1' ? target.team2 : target.team1;
+        if (partner === 'BYE') {
+          target.winner = winner;
+          propagateWinner(target, winner);
         }
       }
     } else {
@@ -2258,13 +2266,20 @@ function propagateWinner(match, winner) {
         const matchIndexInRound = roundMatches.indexOf(match);
 
         if (match.isPrelim) {
+          // Prelim winner i takes real slot directTeams+i in Main R1: full
+          // matches first, bye matches last. If the partner is a 'BYE',
+          // auto-advance and cascade the win into the next round.
           const mainR1Matches = nextWMatches;
           const directTeams = bracket.prelim ? bracket.prelim.directTeams : 0;
-          const r1Idx = directTeams + Math.floor(matchIndexInRound / 2);
-          const slot = matchIndexInRound % 2 === 0 ? 'team1' : 'team2';
-          if (mainR1Matches[r1Idx]) {
-            if (mainR1Matches[r1Idx][slot] === null || mainR1Matches[r1Idx][slot] === '—' || mainR1Matches[r1Idx][slot] === '') {
-              mainR1Matches[r1Idx][slot] = winner;
+          const s = directTeams + matchIndexInRound;
+          const t = r1SlotFor(bracket.prelim, s);
+          const target = mainR1Matches[t.match];
+          if (target && isEmptySlot(target[t.slot])) {
+            target[t.slot] = winner;
+            const partner = t.slot === 'team1' ? target.team2 : target.team1;
+            if (partner === 'BYE') {
+              target.winner = winner;
+              propagateWinner(target, winner);
             }
           }
         } else {
@@ -2280,23 +2295,17 @@ function propagateWinner(match, winner) {
 
       const losersMatches = bracket.matches.losers;
 
-      if (match.isPrelim) {
-        const losersR1 = losersMatches.filter(m => m.round === 0);
-        const prelimMatchesInRound = wAll.filter(m => m.round === match.round && m.isPrelim);
-        const wIdx = prelimMatchesInRound.indexOf(match);
-        const lIdx = Math.floor(wIdx / 2);
-        const slot = wIdx % 2 === 0 ? 'team1' : 'team2';
-        if (losersR1[lIdx]) {
-          losersR1[lIdx][slot] = (loser && loser !== 'BYE') ? loser : 'BYE';
-        }
-      } else if (match.round === 1 && hasPrelim) {
-        const losersR1 = losersMatches.filter(m => m.round === 0);
-        const mainR1Matches = wAll.filter(m => m.round === 1);
-        const wIdx = mainR1Matches.indexOf(match);
-        const lIdx = Math.floor(wIdx / 2);
-        const slot = wIdx % 2 === 0 ? 'team1' : 'team2';
-        if (losersR1[lIdx]) {
-          losersR1[lIdx][slot] = (loser && loser !== 'BYE') ? loser : 'BYE';
+      if (hasPrelim) {
+        // Prelim-path drops: prelim losers pair into Losers R0 by their prelim
+        // index; every other winners-side loser (Main-R1 spill, mid-round
+        // losers, W-Final loser) takes the first open slot — Losers R0 first,
+        // then reserved team2 "dropSlots" scanning rounds in order.
+        if (match.isPrelim) {
+          const prelimMatchesInRound = wAll.filter(m => m.round === match.round && m.isPrelim);
+          const wIdx = prelimMatchesInRound.indexOf(match);
+          placeLoserDrop(loser, bracket, Math.floor(wIdx / 2), wIdx % 2 === 0 ? 'team1' : 'team2');
+        } else {
+          placeLoserDrop(loser, bracket);
         }
       } else if (loser && loser !== 'BYE' && loser !== null && loser !== '') {
         // Standard double-elim drop mapping:
