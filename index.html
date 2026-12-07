@@ -441,26 +441,6 @@ function markByeMatches(mainR1Matches, prelim, type) {
   }
 }
 
-/**
- * Resolve a direct entrant's visible bye at build time (seed-1 convention):
- * record the win on the bye match and cascade it into the next winners round,
- * exactly as propagateWinner would. Keeps every filled bye match in a
- * consistent state without waiting for a click.
- */
-function resolveDirectByes(mainR1MatchesArr, nextRoundMatches, prelim, type) {
-  const L = r1Layout(prelim, type);
-  for (let b = 0; b < Math.min(L.bye, mainR1MatchesArr.length); b++) {
-    const target = mainR1MatchesArr[b];
-    if (!target || isEmptySlot(target.team1) || target.winner) continue;
-    target.winner = target.team1;
-    if (nextRoundMatches.length > 0) {
-      const nextMatch = nextRoundMatches[Math.floor(b / 2)];
-      const slot = b % 2 === 0 ? 'team1' : 'team2';
-      if (nextMatch && isEmptySlot(nextMatch[slot])) nextMatch[slot] = target.team1;
-    }
-  }
-}
-
 function isEmptySlot(v) { return v === null || v === undefined || v === '' || v === '—'; }
 
 /**
@@ -581,8 +561,6 @@ function generateBracket(playerCount, format, teamNames) {
         mainR1MatchesArr[t.match][t.slot] = teams[teamPtr++] || null;
       }
       markByeMatches(mainR1MatchesArr, prelim, 'single');
-      resolveDirectByes(mainR1MatchesArr,
-        matches.filter(m => m.round === 2), prelim, 'single');
     }
 
     return {
@@ -677,8 +655,6 @@ function generateBracket(playerCount, format, teamNames) {
       mainR1MatchesArr[t.match][t.slot] = teams[teamPtr++] || null;
     }
     markByeMatches(mainR1MatchesArr, prelim, 'double');
-    resolveDirectByes(mainR1MatchesArr,
-      matches.winners.filter(m => m.round === 2), prelim, 'double');
 
     // Losers bracket (prelim path): exactly N-2 matches; every match eliminates
     // exactly one team — no walkovers, no dead slots.
