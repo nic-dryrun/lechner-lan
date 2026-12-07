@@ -516,23 +516,23 @@ function generateBracket(playerCount, format, teamNames) {
       wR1[i].team1 = teams[i * 2] || null;
       wR1[i].team2 = teams[i * 2 + 1] || null;
     }
-    // Losers bracket
-    const losersR1Count = Math.floor(bracketSize / 4);
-    for (let mIdx = 0; mIdx < losersR1Count; mIdx++) {
-      matches.losers.push(mk(`L-${lId}`, 0));
-      lId++;
+    // Losers bracket (canonical double-elim shape, no prelim):
+    //   Each size appears twice: [N/4, N/4, N/8, N/8, ..., 1, 1] — N-2 matches
+    //   total. Odd-indexed rounds receive winners-side drops in their team2
+    //   slot (their team1 slots are filled by same-length losers propagation);
+    //   even-indexed rounds are consolidation rounds fed only by losers-bracket
+    //   winners. The W-Final loser drops into the final round's open team2.
+    //   e.g. 4 teams: [1, 1] · 8 teams: [2, 2, 1, 1] · 16 teams: [4, 4, 2, 2, 1, 1]
+    const losersShape = [];
+    for (let k = bracketSize / 4; k >= 1; k /= 2) {
+      losersShape.push(k, k);
     }
-    for (let round = 1; round < rounds; round++) {
-      const numMatches = Math.pow(2, rounds - 1 - round);
-      for (let mIdx = 0; mIdx < numMatches; mIdx++) {
+    losersShape.forEach((count, round) => {
+      for (let mIdx = 0; mIdx < count; mIdx++) {
         matches.losers.push(mk(`L-${lId}`, round));
         lId++;
       }
-    }
-    if (bracketSize <= 8) {
-      matches.losers.push(mk(`L-${lId}`, rounds));
-      lId++;
-    }
+    });
   } else {
     // With prelim:
     //   - Winners round 0 = Prelim (prelimMatches matches)
@@ -994,22 +994,18 @@ function generateDoubleElimFromPools() {
     wR1[i].team2 = seededTeams[i * 2 + 1] || null;
   }
 
-  const losersR1Count = Math.floor(bracketSize / 4);
-  for (let mIdx = 0; mIdx < losersR1Count; mIdx++) {
-    matches.losers.push({ id: `L-${lId}`, round: 0, team1: null, team2: null, winner: null, server: null });
-    lId++;
+  // Canonical losers shape (same as generateBracket's no-prelim branch):
+  // each size twice — [N/4, N/4, ..., 1, 1] — N-2 matches total.
+  const losersShape = [];
+  for (let k = bracketSize / 4; k >= 1; k /= 2) {
+    losersShape.push(k, k);
   }
-  for (let round = 1; round < rounds; round++) {
-    const numMatches = Math.pow(2, rounds - 1 - round);
-    for (let mIdx = 0; mIdx < numMatches; mIdx++) {
+  losersShape.forEach((count, round) => {
+    for (let mIdx = 0; mIdx < count; mIdx++) {
       matches.losers.push({ id: `L-${lId}`, round, team1: null, team2: null, winner: null, server: null });
       lId++;
     }
-  }
-  if (bracketSize <= 8) {
-    matches.losers.push({ id: `L-${lId}`, round: rounds, team1: null, team2: null, winner: null, server: null });
-    lId++;
-  }
+  });
 
   return {
     type: 'double',
@@ -1575,7 +1571,7 @@ function renderDoubleElimHTML(bracket) {
     for (let round = 0; round < lRounds; round++) {
       const roundMatches = lMatches.filter(m => m.round === round);
       if (roundMatches.length === 0) continue;
-      const roundNames = ['R1', 'QF', 'SF', 'Final'];
+      const roundNames = lRounds === 2 ? ['R1', 'Final'] : ['R1', 'QF', 'SF', 'Final'];
       const mapKey = `L-R${round}`;
       const mapVal = (tournament.roundMaps && tournament.roundMaps[mapKey]) || '';
       html += '<div class="col">';
@@ -1710,7 +1706,7 @@ function renderDoubleElim() {
   for (let round = 0; round < lRounds; round++) {
     const roundMatches = lMatches.filter(m => m.round === round);
     if (roundMatches.length === 0) continue;
-    const roundNames = ['R1', 'QF', 'SF', 'Final'];
+    const roundNames = lRounds === 2 ? ['R1', 'Final'] : ['R1', 'QF', 'SF', 'Final'];
     let mapKey;
     const sharedWinnersRound = round + 1;
     if (sharedWinnersRound < wRounds) {
@@ -2303,10 +2299,8 @@ function propagateWinner(match, winner) {
           losersR1[lIdx][slot] = (loser && loser !== 'BYE') ? loser : 'BYE';
         }
       } else if (loser && loser !== 'BYE' && loser !== null && loser !== '') {
-        // Standard double-elim drop mapping (e.g. 8-team bracket):
-        //   - Losers round R receives the losers of Winners round R + 1
-        //     (W-R1 losers -> Losers QF, W-R2 losers -> Losers SF,
-        //      W-Final loser -> Losers Final).
+        // Standard double-elim drop mapping:
+        //   - W-Final loser -> final losers round (dedicated branch below).
         //   - With prelim, winners round indices are shifted by 1, so undo
         //     the shift first: main round = match.round - 1.
         const maxLosersRound = Math.max(...losersMatches.map(m => m.round));
@@ -2321,26 +2315,33 @@ function propagateWinner(match, winner) {
             }
           }
         } else {
-          // Standard drop mapping: Losers round R receives the losers of
-          // Winners round R + 1 (power-of-2 double-elim convention, e.g.
-          // 8-team: W-R1 losers -> L-R1, W-R2 losers -> L-R2, W-Final
-          // loser -> L-Final). With prelim, the Winners round index is
-          // shifted by +1 relative to the "main" round, so the Losers
-          // round index also shifts by +1:
-          //   - W-R2 (main R2) losers -> Losers round 2
-          //   - W-R3 (main R3) losers -> Losers round 3
-          // This matches the structural shape of the Losers bracket
-          // (R0 = prelim + Main R1 losers, R1 = Losers SF for mainSize 4
-          // or the "Final" slot, R2 = W-R2 losers, ...).
-          const losersRound = (hasPrelim ? mainRound + 2 : mainRound + 1);
+          // Drop mapping: which losers round receives this winners round's
+          // losers? Without prelim, W-R1 (round 0) losers pair into Losers R1,
+          // and later winners rounds r drop into Losers round 2r-1 — the odd
+          // rounds of the [k,k,...] shape, whose team1 slots are filled by
+          // same-length losers propagation, leaving team2 open for drops.
+          // (Even rounds are consolidation rounds, fully occupied by halved
+          // parity propagation.) With prelim, winners rounds shift +1 and the
+          // prelim losers bracket uses its own shape (round 0 absorbs prelim +
+          // Main R1 losers), so it keeps the mainRound+2 mapping.
+          const losersRound = hasPrelim ? mainRound + 2 : (mainRound >= 1 ? 2 * mainRound - 1 : 0);
           const losersInRound = losersMatches.filter(m => m.round === losersRound);
           if (losersInRound.length > 0) {
             const wMatchesInRound = wAll.filter(m => m.round === match.round);
             const wIdx = wMatchesInRound.indexOf(match);
-            // Each losers match holds two drops: team1 = even W-match loser,
-            // team2 = odd W-match loser.
-            const targetMatch = losersInRound[Math.floor(wIdx / 2)];
-            const slot = (wIdx % 2 === 0) ? 'team1' : 'team2';
+            let targetMatch, slot;
+            if (losersInRound.length === wMatchesInRound.length) {
+              // One winners match per losers match: spread drops one-per-match
+              // into team2. Team1 is filled by losers-bracket propagation —
+              // disjoint slots, so drop order doesn't matter.
+              targetMatch = losersInRound[wIdx];
+              slot = 'team2';
+            } else {
+              // Two drops per losers match: pair them into team1/team2
+              // (even W-match loser -> team1, odd -> team2).
+              targetMatch = losersInRound[Math.floor(wIdx / 2)];
+              slot = (wIdx % 2 === 0) ? 'team1' : 'team2';
+            }
             if (targetMatch) {
               if (targetMatch[slot] === null || targetMatch[slot] === '—' || targetMatch[slot] === '') {
                 targetMatch[slot] = loser;
@@ -2754,8 +2755,9 @@ function buildMapInputs() {
       inp.dataset.mapkey = hasPrelim ? `W-R${r + 1}` : `W-R${r}`;
       grid.appendChild(inp);
     }
-    // Losers bracket rounds
-    const lRounds = bracketSize <= 8 ? rounds + 1 : rounds;
+    // Losers bracket rounds: no-prelim shape is [k,k,...,1,1] = 2*(rounds-1)
+    // rounds; prelim keeps the old sizing.
+    const lRounds = !hasPrelim ? 2 * (rounds - 1) : (bracketSize <= 8 ? rounds + 1 : rounds);
     for (let r = 0; r < lRounds; r++) {
       const sharedWith = r + 1;
       if (sharedWith < totalRounds) {
