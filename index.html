@@ -31,6 +31,15 @@ h1 { font-family:var(--head-font); font-weight:400; letter-spacing:-1px; line-he
 .team-inputs-grid .pool-group-label { grid-column:1/-1; font-size:11px; letter-spacing:2px; font-weight:700; color:var(--ink); margin-top:6px; text-transform:uppercase; padding:4px 0; border-bottom:2px solid var(--border); }
 .team-inputs-grid input, .map-setup-grid input, .setup-group select, .setup-group input { width:100%; background:var(--card); border:2px solid var(--border); color:var(--ink); padding:9px 12px; font-size:14.5px; outline:none; font-weight:600; font-family:var(--body-font); transition:box-shadow .12s; }
 .team-inputs-grid input:focus, .map-setup-grid input:focus, .setup-group select:focus, .setup-group input:focus { outline:none; box-shadow:3px 3px 0 var(--accent); }
+.roster-wrap { margin-top:14px; border-top:2px solid var(--border); padding-top:14px; }
+.roster-grid { display:flex; flex-wrap:wrap; gap:8px; }
+.roster-chip { display:inline-flex; align-items:center; gap:7px; border:2px solid var(--border); background:var(--card); padding:6px 12px; cursor:pointer; font-size:13.5px; font-weight:600; font-family:var(--body-font); color:var(--ink); user-select:none; transition:box-shadow .12s,background .12s,color .12s; }
+.roster-chip:hover { box-shadow:3px 3px 0 var(--accent); }
+.roster-chip input { accent-color:var(--accent); width:14px; height:14px; cursor:pointer; margin:0; }
+.roster-chip.checked { background:var(--accent); color:#fff; }
+.roster-actions { display:flex; gap:8px; margin-top:10px; }
+.roster-mini { background:var(--panel); border:2px solid var(--border); color:var(--ink); font-size:10.5px; font-weight:700; padding:4px 10px; cursor:pointer; text-transform:uppercase; letter-spacing:1px; font-family:var(--body-font); }
+.roster-mini:hover { background:var(--ink); color:#fff; }
 .round-map-display { font-size:10.5px; font-weight:700; color:var(--muted); margin-bottom:6px; padding:3px 9px; background:var(--panel); border:1px solid var(--line); display:inline-block; font-family:var(--body-font); letter-spacing:1px; text-transform:uppercase; }
 .btn { background:var(--accent); color:#fff; border:2px solid var(--border); padding:11px 22px; font-size:13px; font-weight:700; cursor:pointer; text-transform:uppercase; letter-spacing:1.5px; transition:background .12s; font-family:var(--body-font); }
 .btn:hover { background:var(--ink); }
@@ -249,6 +258,14 @@ table.seed-table { border-collapse:collapse; width:100%; font-size:13px; }
         <option value="all" selected>All players in one game</option>
         <option value="split">Split into 2 lobbies per round</option>
       </select>
+    </div>
+  </div>
+  <div class="roster-wrap">
+    <label>Roster — Check Players Participating</label>
+    <div class="roster-grid" id="rosterGrid"></div>
+    <div class="roster-actions">
+      <button type="button" class="roster-mini" id="rosterAll">Select All</button>
+      <button type="button" class="roster-mini" id="rosterClear">Clear</button>
     </div>
   </div>
   <div class="team-inputs-wrap" id="teamInputsWrap">
@@ -2449,11 +2466,59 @@ function expandSetup() {
   }
 }
 
+// ===== ROSTER PICKER =====
+const ROSTER = [
+  'CrashOut', 'Cook_ed', 'McD00shh', 'Chopp_ed', 'GigaChad', 'SlurmMacKenzie',
+  'NPC', 'PewPew', 'Sweaty', 'Goated', 'MyBad',
+  'KillBot', 'temu_nerdnic', 'mini_nerdnic', 'nerdnic', 'mico-nerdnic', 'nerdnicJR', 'Doomsday'
+];
+
+function buildRoster() {
+  const grid = document.getElementById('rosterGrid');
+  grid.innerHTML = '';
+  ROSTER.forEach(name => {
+    const chip = document.createElement('label');
+    chip.className = 'roster-chip';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.value = name;
+    chip.appendChild(cb);
+    chip.appendChild(document.createTextNode(name));
+    grid.appendChild(chip);
+  });
+}
+
+function getSelectedRoster() {
+  return [...document.querySelectorAll('#rosterGrid input:checked')].map(cb => cb.value);
+}
+
+function syncRosterSelection() {
+  document.querySelectorAll('#rosterGrid .roster-chip').forEach(chip => {
+    chip.classList.toggle('checked', chip.querySelector('input').checked);
+  });
+  const sel = getSelectedRoster();
+  if (sel.length >= 2) {
+    document.getElementById('participantCount').value = String(Math.min(sel.length, 32));
+  }
+  buildTeamInputs(parseInt(document.getElementById('participantCount').value));
+}
+
+document.getElementById('rosterGrid').addEventListener('change', syncRosterSelection);
+document.getElementById('rosterAll').addEventListener('click', () => {
+  document.querySelectorAll('#rosterGrid input').forEach(cb => { cb.checked = true; });
+  syncRosterSelection();
+});
+document.getElementById('rosterClear').addEventListener('click', () => {
+  document.querySelectorAll('#rosterGrid input').forEach(cb => { cb.checked = false; });
+  syncRosterSelection();
+});
+
 // Generate team name inputs when participant count changes
 function buildTeamInputs(count) {
   const grid = document.getElementById('teamInputsGrid');
   grid.innerHTML = '';
   const format = document.getElementById('tournamentFormat').value;
+  const rosterSel = getSelectedRoster();
   const poolSize = parseInt(document.getElementById('poolSize').value) || 5;
   const numPools = Math.ceil(count / poolSize);
 
@@ -2472,6 +2537,7 @@ function buildTeamInputs(count) {
         inp.type = 'text';
         inp.placeholder = `Team ${globalIdx + 1}`;
         inp.dataset.teamIndex = globalIdx;
+        inp.value = rosterSel[globalIdx] || '';
         grid.appendChild(inp);
       }
     }
@@ -2481,6 +2547,7 @@ function buildTeamInputs(count) {
       inp.type = 'text';
       inp.placeholder = `Player ${i + 1}`;
       inp.dataset.teamIndex = i;
+      inp.value = rosterSel[i] || '';
       grid.appendChild(inp);
     }
   } else {
@@ -2489,6 +2556,7 @@ function buildTeamInputs(count) {
       inp.type = 'text';
       inp.placeholder = `Team ${i + 1}`;
       inp.dataset.teamIndex = i;
+      inp.value = rosterSel[i] || '';
       grid.appendChild(inp);
     }
   }
@@ -2623,7 +2691,8 @@ function buildMapInputs() {
   }
 }
 
-// Initialize team inputs and map inputs on load
+// Initialize roster picker, team inputs and map inputs on load
+buildRoster();
 buildTeamInputs(parseInt(document.getElementById('participantCount').value));
 buildMapInputs();
 
