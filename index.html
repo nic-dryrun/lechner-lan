@@ -148,6 +148,14 @@ table.seed-table { border-collapse:collapse; width:100%; font-size:13px; }
 .seed-team-avg { margin-top:10px; padding-top:8px; border-top:2px solid var(--border); display:flex; justify-content:space-between; font-family:var(--body-font); text-transform:uppercase; letter-spacing:1.5px; font-weight:700; font-size:11.5px; }
 .seed-stale { background:var(--red); color:#fff; border:none; padding:9px 14px; font-weight:700; font-size:13px; margin-bottom:16px; max-width:1100px; letter-spacing:.5px; }
 .seed-balance { display:inline-block; background:var(--panel); border:2px solid var(--border); padding:9px 14px; font-weight:700; font-size:13px; margin-bottom:20px; }
+.seed-round-label { font-size:12px; text-transform:uppercase; letter-spacing:2.5px; margin-bottom:10px; font-weight:700; display:inline-block; padding:6px 14px; color:#fff; background:var(--accent); }
+.seed-lobby-note { color:var(--muted); font-size:13px; font-weight:600; margin:0 0 12px; max-width:760px; }
+.seed-lobby-grid { display:flex; gap:18px; flex-wrap:wrap; margin-bottom:24px; max-width:1100px; }
+.seed-lobby-card { background:var(--card); border:2px solid var(--border); padding:14px 16px; flex:1 1 300px; min-width:280px; }
+.seed-lobby-head { font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:2.5px; color:#fff; background:var(--accent); display:inline-block; padding:4px 12px; margin-bottom:10px; }
+.seed-lobby-card.b .seed-lobby-head { background:var(--ink); }
+.lobby-swap { background:var(--panel); border:2px solid var(--border); color:var(--muted); font-size:10px; font-weight:700; padding:3px 8px; cursor:pointer; text-transform:uppercase; letter-spacing:1px; flex-shrink:0; transition:background .12s,color .12s; }
+.lobby-swap:hover { background:var(--accent); color:#fff; }
   </style>
 </head>
 <body>
@@ -233,6 +241,13 @@ table.seed-table { border-collapse:collapse; width:100%; font-size:13px; }
       <select id="seedTeamSize">
         <option value="3">3</option>
         <option value="4" selected>4</option>
+      </select>
+    </div>
+    <div class="setup-group" id="seedLobbyGroup" style="display:none;">
+      <label>Lobby Setup</label>
+      <select id="seedLobbies">
+        <option value="all" selected>All players in one game</option>
+        <option value="split">Split into 2 lobbies per round</option>
       </select>
     </div>
   </div>
@@ -988,10 +1003,11 @@ function generateDoubleElimFromPools() {
  * Sum kills/deaths across all games for a player and compute K/D.
  * Convention: 0 total deaths -> K/D equals total kills (no divide by zero).
  */
-function seedKd(player) {
+function seedKd(player, upTo) {
   let kills = 0, deaths = 0;
-  (player.games || []).forEach(g => {
+  (player.games || []).forEach((g, gi) => {
     if (!g) return;
+    if (upTo !== undefined && gi >= upTo) return;
     if (g.kills !== '' && g.kills !== null && g.kills !== undefined) kills += Number(g.kills);
     if (g.deaths !== '' && g.deaths !== null && g.deaths !== undefined) deaths += Number(g.deaths);
   });
@@ -1015,7 +1031,16 @@ function renderSeeding() {
   const content = document.getElementById('bracketContent');
   let html = '<div class="seed-phase">';
   html += `<div class="seed-phase-title">🎯 Seeding — ${tournament.numGames}-Game FFA</div>`;
-  html += '<div class="seed-note">Record every player\'s kills &amp; deaths for each FFA game. Teams are generated from the most balanced K/D split possible.</div>';
+  if (tournament.splitLobbies) {
+    html += '<div class="seed-note">Split-lobby mode — everyone plays every round across two lobbies. Record kills &amp; deaths after each round; rosters for the next round are suggested from cumulative K/D so both lobbies stay mixed.</div>';
+  } else {
+    html += '<div class="seed-note">Record every player\'s kills &amp; deaths for each FFA game. Teams are generated from the most balanced K/D split possible.</div>';
+  }
+
+  // Lobby rosters (split-lobby mode)
+  if (tournament.splitLobbies) {
+    html += '<div id="seedLobbySection">' + renderSeedLobbies() + '</div>';
+  }
 
   // Generated teams (if any) shown above the stats sheet
   if (tournament.teams && tournament.teams.length > 0) {
@@ -1125,6 +1150,7 @@ function saveSeedStat(playerIdx, gameIdx, field, value) {
   if (td) td.textContent = tot.deaths;
   if (kd) kd.textContent = tot.kd.toFixed(2);
   renderSeedFooter();
+  refreshSeedLobbies();
 }
 
 /**
@@ -1203,6 +1229,106 @@ function editSeedStats() {
   tournament.teams = null;
   saveTournament();
   renderBracket();
+}
+
+// ===== SPLIT-LOBBY SEEDING =====
+
+/** True when every player has kills & deaths entered for game g. */
+function seedGameComplete(g) {
+  return tournament.players.every(p => {
+    const cell = p.games && p.games[g];
+    return cell && cell.kills !== '' && cell.kills !== null && cell.kills !== undefined
+      && cell.deaths !== '' && cell.deaths !== null && cell.deaths !== undefined;
+  });
+}
+
+/** Snake-draft players into two lobbies by K/D from games before round r. */
+function seedSuggestRosters(r) {
+  const ranked = tournament.players
+    .map((p, i) => ({ idx: i, kd: seedKd(p, r).kd }))
+    .sort((a, b) => b.kd - a.kd);
+  const a = [], b = [];
+  ranked.forEach((p, i) => {
+    const round = Math.floor(i / 2);
+    const pos = i % 2;
+    ((round % 2 === 0 ? pos : 1 - pos) === 0 ? a : b).push(p.idx);
+  });
+  return { a, b };
+}
+
+function renderSeedLobbies() {
+  if (!tournament.splitLobbies || !tournament.seedRounds) return '';
+  let html = '';
+  for (let r = 0; r < tournament.numGames; r++) {
+    const lr = tournament.seedRounds[r];
+    if (lr) {
+      html += seedLobbyRoundHtml(r, lr, !!lr.suggested);
+      continue;
+    }
+    // First round without locked rosters: suggest once prior games are fully scored
+    let ready = true;
+    for (let g = 0; g < r; g++) { if (!seedGameComplete(g)) { ready = false; break; } }
+    if (ready) {
+      html += seedLobbyRoundHtml(r, seedSuggestRosters(r), true);
+    } else {
+      html += `<div class="seed-round-label">Round ${r + 1} Lobbies</div><p class="seed-lobby-note">Enter all Game&nbsp;${r} scores below to generate suggested rosters for this round.</p>`;
+    }
+    break;
+  }
+  return html;
+}
+
+function seedLobbyRoundHtml(r, lr, isSuggestion) {
+  const list = (idxs) => idxs.map(pi => {
+    const p = tournament.players[pi];
+    const kd = seedKd(p, r);
+    const badge = (kd.kills + kd.deaths) > 0 ? ` <span class="kd-badge">${kd.kd.toFixed(2)}</span>` : '';
+    return `<div class="seed-member"><span>${escapeHtml(p.name)}${badge}</span><button class="lobby-swap" onclick="seedLobbySwap(${r},${pi})" title="Move to other lobby">⇄ Swap</button></div>`;
+  }).join('');
+  let html = `<div class="seed-round-label">Round ${r + 1} Lobbies${isSuggestion ? ' — Suggested' : ''}</div>`;
+  if (isSuggestion) {
+    html += '<p class="seed-lobby-note">Snake-drafted from K/D so far, so both lobbies mix strong &amp; weak players. Swap anyone you want, then lock it in.</p>';
+  }
+  html += '<div class="seed-lobby-grid">';
+  html += `<div class="seed-lobby-card"><div class="seed-lobby-head">Lobby A</div>${list(lr.a)}</div>`;
+  html += `<div class="seed-lobby-card b"><div class="seed-lobby-head">Lobby B</div>${list(lr.b)}</div>`;
+  html += '</div>';
+  if (isSuggestion) {
+    html += '<div class="seed-actions" style="margin-top:-10px;"><button class="btn" onclick="seedLobbyApply(' + r + ')">🔒 Lock In Rosters</button></div>';
+  }
+  return html;
+}
+
+function seedLobbyApply(r) {
+  if (!tournament.seedRounds[r]) tournament.seedRounds[r] = seedSuggestRosters(r);
+  tournament.seedRounds[r].suggested = false;
+  saveTournament();
+  renderBracket();
+}
+
+/** Swap a player between lobbies (position-swap keeps lobby sizes even).
+ *  Works on suggested rosters too — swapping materializes the suggestion. */
+function seedLobbySwap(r, pIdx) {
+  if (!tournament.seedRounds) tournament.seedRounds = [];
+  let lr = tournament.seedRounds[r];
+  if (!lr) {
+    lr = Object.assign(seedSuggestRosters(r), { suggested: true });
+    tournament.seedRounds[r] = lr;
+  }
+  if (!lr) return;
+  const ai = lr.a.indexOf(pIdx), bi = lr.b.indexOf(pIdx);
+  if (ai > -1 && ai < lr.b.length) {
+    const t = lr.a[ai]; lr.a[ai] = lr.b[ai]; lr.b[ai] = t;
+  } else if (bi > -1 && bi < lr.a.length) {
+    const t = lr.b[bi]; lr.b[bi] = lr.a[bi]; lr.a[bi] = t;
+  }
+  saveTournament();
+  renderBracket();
+}
+
+function refreshSeedLobbies() {
+  const el = document.getElementById('seedLobbySection');
+  if (el) el.innerHTML = renderSeedLobbies();
 }
 
 function renderBracket() {
@@ -2236,13 +2362,24 @@ document.getElementById('startBtn').addEventListener('click', () => {
   if (format === 'seeding') {
     const numGames = parseInt(document.getElementById('seedGames').value) || 2;
     const teamSize = parseInt(document.getElementById('seedTeamSize').value) || 4;
+    const splitLobbies = document.getElementById('seedLobbies').value === 'split';
+    let seedRounds = null;
+    if (splitLobbies) {
+      // Round 1 lobbies: random split in half
+      const order = Array.from({ length: count }, (_, i) => i);
+      for (let i = order.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [order[i], order[j]] = [order[j], order[i]];
+      }
+      seedRounds = [{ a: order.slice(0, Math.ceil(count / 2)), b: order.slice(Math.ceil(count / 2)) }];
+    }
     // Player names: use entered values, default to "Player N" for blanks
     const players = [];
     for (let i = 0; i < count; i++) {
       const val = inputs[i] ? inputs[i].value.trim() : '';
       players.push({ name: val || `Player ${i + 1}`, games: [] });
     }
-    tournament = { type: 'seeding', playerCount: count, numGames, teamSize, players, teams: null };
+    tournament = { type: 'seeding', playerCount: count, numGames, teamSize, splitLobbies, players, teams: null, seedRounds };
     saveTournament();
     renderBracket();
     collapseSetup();
@@ -2357,9 +2494,20 @@ function buildTeamInputs(count) {
   }
 }
 
+// Show/hide the seeding lobby-setup group and auto-pick split mode when >12 players
+function syncSeedLobbyDefault() {
+  const fmt = document.getElementById('tournamentFormat').value;
+  const grp = document.getElementById('seedLobbyGroup');
+  if (grp) grp.style.display = fmt === 'seeding' ? 'block' : 'none';
+  if (fmt === 'seeding' && parseInt(document.getElementById('participantCount').value) > 12) {
+    document.getElementById('seedLobbies').value = 'split';
+  }
+}
+
 document.getElementById('participantCount').addEventListener('change', (e) => {
   buildTeamInputs(parseInt(e.target.value));
   buildMapInputs();
+  syncSeedLobbyDefault();
 });
 
 document.getElementById('tournamentFormat').addEventListener('change', (e) => {
@@ -2372,6 +2520,7 @@ document.getElementById('tournamentFormat').addEventListener('change', (e) => {
   const seedTeamSizeGroup = document.getElementById('seedTeamSizeGroup');
   if (seedGamesGroup) seedGamesGroup.style.display = isSeeding ? 'block' : 'none';
   if (seedTeamSizeGroup) seedTeamSizeGroup.style.display = isSeeding ? 'block' : 'none';
+  syncSeedLobbyDefault();
   const nameLbl = document.querySelector('#teamInputsWrap label');
   if (nameLbl) {
     nameLbl.textContent = isSeeding
