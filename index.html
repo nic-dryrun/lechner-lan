@@ -136,6 +136,9 @@ h1 { font-family:var(--head-font); font-weight:400; letter-spacing:-1px; line-he
 html { scrollbar-color:#c9c9c2 var(--panel); }
 .seed-phase-title { font-family:var(--head-font); text-transform:uppercase; font-size:20px; letter-spacing:-.3px; margin-bottom:6px; }
 .seed-note { color:var(--muted); font-size:13.5px; font-weight:600; margin-bottom:18px; max-width:760px; }
+.seed-plan { display:inline-block; font-size:12.5px; font-weight:700; padding:7px 12px; border:2px solid var(--border); background:var(--panel); color:var(--ink); font-family:var(--body-font); margin:-8px 0 16px; }
+.seed-plan.warn { border-color:var(--red); background:#fdf1ef; }
+#seedPlanNote { width:100%; margin:2px 0 4px; }
 .seed-table-wrap { overflow-x:auto; background:var(--card); border:2px solid var(--border); padding:4px; margin-bottom:18px; max-width:1100px; }
 table.seed-table { border-collapse:collapse; width:100%; font-size:13px; }
 .seed-table th, .seed-table td { border:none; border-bottom:1px solid var(--line); padding:7px 9px; text-align:center; white-space:nowrap; }
@@ -259,6 +262,7 @@ table.seed-table { border-collapse:collapse; width:100%; font-size:13px; }
         <option value="split">Split into 2 lobbies per round</option>
       </select>
     </div>
+    <div class="seed-plan" id="seedPlanNote" style="display:none;"></div>
   </div>
   <div class="roster-wrap">
     <label>Roster — Check Players Participating</label>
@@ -1054,6 +1058,9 @@ function renderSeeding() {
     html += '<div class="seed-note">Record every player\'s kills &amp; deaths for each FFA game. Teams are generated from the most balanced K/D split possible.</div>';
   }
 
+  // Team plan preview based on player count / team size
+  html += seedPlanHtml(tournament.players.length, tournament.teamSize);
+
   // Lobby rosters (split-lobby mode)
   if (tournament.splitLobbies) {
     html += '<div id="seedLobbySection">' + renderSeedLobbies() + '</div>';
@@ -1171,9 +1178,44 @@ function saveSeedStat(playerIdx, gameIdx, field, value) {
 }
 
 /**
+ * Predicted team plan for a given player count + team size.
+ * Team count rounds DOWN (floor) so squads stay full; leftover players
+ * land on the bigger teams via the snake draft.
+ */
+function seedTeamPlan(count, teamSize) {
+  const numTeams = Math.max(1, Math.floor(count / teamSize));
+  const sizes = new Array(numTeams).fill(0);
+  for (let i = 0; i < count; i++) {
+    const round = Math.floor(i / numTeams);
+    const pos = i % numTeams;
+    const t = round % 2 === 0 ? pos : numTeams - 1 - pos;
+    sizes[t]++;
+  }
+  return { numTeams, sizes, even: sizes.every(s => s === teamSize) };
+}
+
+function seedPlanText(count, teamSize) {
+  const plan = seedTeamPlan(count, teamSize);
+  if (plan.even) {
+    return `📋 ${count} players ÷ team size ${teamSize} → ${plan.numTeams} even teams of ${teamSize}.`;
+  }
+  const counts = {};
+  plan.sizes.forEach(s => { counts[s] = (counts[s] || 0) + 1; });
+  const desc = Object.keys(counts).sort((a, b) => b - a).map(s => `${counts[s]}× ${s}-man`).join(', ');
+  const bigCount = plan.sizes.filter(s => s > Math.floor(count / plan.numTeams)).length;
+  return `⚠ ${count} players ÷ team size ${teamSize} → ${plan.numTeams} teams (${desc}). Team count rounds down so squads stay full — the extra player${bigCount > 1 ? 's' : ''} land${bigCount > 1 ? '' : 's'} on the bigger team${bigCount > 1 ? 's' : ''}.`;
+}
+
+function seedPlanHtml(count, teamSize) {
+  const plan = seedTeamPlan(count, teamSize);
+  return `<div class="seed-plan${plan.even ? '' : ' warn'}">${seedPlanText(count, teamSize)}</div>`;
+}
+
+/**
  * Balanced team generation:
  *   1. Rank players by average K/D (desc).
  *   2. Snake-draft them into teams (1st pick → Team 1, then reverse each round).
+ *      Team count rounds DOWN so squads stay full; leftovers go to bigger teams.
  *   3. Hill-climb with random member swaps to minimize the variance of
  *      team average K/D — this squeezes out any remaining imbalance.
  */
@@ -1181,7 +1223,7 @@ function generateSeedingTeams() {
   const stats = tournament.players.map((p, i) => ({ idx: i, name: p.name, ...seedKd(p) }));
   const ranked = [...stats].sort((a, b) => b.kd - a.kd);
   const teamSize = tournament.teamSize;
-  const numTeams = Math.max(1, Math.ceil(stats.length / teamSize));
+  const numTeams = Math.max(1, Math.floor(stats.length / teamSize));
 
   // Snake draft seed assignment
   let teams = Array.from({ length: numTeams }, () => []);
@@ -2501,6 +2543,7 @@ function syncRosterSelection() {
     document.getElementById('participantCount').value = String(Math.min(sel.length, 32));
   }
   buildTeamInputs(parseInt(document.getElementById('participantCount').value));
+  syncSeedLobbyDefault(); // refresh auto-split + team-plan note for the new count
 }
 
 document.getElementById('rosterGrid').addEventListener('change', syncRosterSelection);
@@ -2570,7 +2613,27 @@ function syncSeedLobbyDefault() {
   if (fmt === 'seeding' && parseInt(document.getElementById('participantCount').value) > 12) {
     document.getElementById('seedLobbies').value = 'split';
   }
+  updateSeedPlanNote();
 }
+
+// Live team-plan preview in the setup panel (seeding format only)
+function updateSeedPlanNote() {
+  const el = document.getElementById('seedPlanNote');
+  if (!el) return;
+  const fmt = document.getElementById('tournamentFormat').value;
+  const count = parseInt(document.getElementById('participantCount').value);
+  const size = parseInt(document.getElementById('seedTeamSize').value) || 4;
+  if (fmt !== 'seeding' || !count || count < 2) {
+    el.style.display = 'none';
+    return;
+  }
+  const plan = seedTeamPlan(count, size);
+  el.className = 'seed-plan' + (plan.even ? '' : ' warn');
+  el.innerHTML = seedPlanText(count, size);
+  el.style.display = 'block';
+}
+
+document.getElementById('seedTeamSize').addEventListener('change', updateSeedPlanNote);
 
 document.getElementById('participantCount').addEventListener('change', (e) => {
   buildTeamInputs(parseInt(e.target.value));
