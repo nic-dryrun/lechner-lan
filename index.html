@@ -64,7 +64,7 @@ h1 { font-family:var(--head-font); font-weight:400; letter-spacing:-1px; line-he
 .bracket-section-label { font-size:12px; text-transform:uppercase; letter-spacing:2.5px; margin-bottom:12px; font-weight:700; display:inline-block; padding:6px 14px; color:#fff; background:var(--accent); font-family:var(--body-font); }
 .bracket-section-label.winners { background:var(--accent); }
 .bracket-section-label.losers { background:var(--ink); }
-.bracket { display:flex; align-items:center; gap:20px; padding:6px 0; }
+.bracket { display:flex; align-items:center; gap:46px; padding:6px 0; position:relative; }
 /* margin-left is a no-JS fallback; alignLosersIndent() overrides it inline with the measured offset */
 .bracket.losers-bracket { margin-top:24px; margin-left:190px; }
 .col { display:flex; flex-direction:column; gap:16px; justify-content:center; }
@@ -107,7 +107,10 @@ h1 { font-family:var(--head-font); font-weight:400; letter-spacing:-1px; line-he
 .fp-champ .gf-note { font-size:10.5px; color:var(--muted); line-height:1.45; font-family:var(--body-font); font-weight:600; margin-top:8px; }
 .fp-champ .gf-note strong { color:var(--ink); }
 .match .row .team.placeholder { color:var(--muted); font-style:italic; font-weight:600; }
-.bracket-main { display:flex; gap:28px; align-items:center; flex-wrap:wrap; }
+.match .fp-drop { text-align:left; margin-top:6px; }
+svg.br-lines { position:absolute; left:0; top:0; pointer-events:none; }
+svg.br-lines path { fill:none; stroke:var(--ink); stroke-width:2; opacity:.4; }
+.bracket-main { display:flex; gap:28px; align-items:center; flex-wrap:wrap; position:relative; }
 .bracket-stack { flex:1 1 550px; min-width:0; }
 .bracket-main .bracket-stack { display:flex; flex-direction:column; gap:0; }
 .winner-banner { text-align:center; margin-top:8px; font-size:17px; color:var(--ink); font-weight:400; text-transform:uppercase; letter-spacing:-.3px; font-family:var(--head-font); }
@@ -548,13 +551,169 @@ function bindAlignLosersResize() {
   if (_alignLosersResizeBound) return;
   _alignLosersResizeBound = true;
   let t = null;
-  window.addEventListener('resize', () => {
-    clearTimeout(t);
-    t = setTimeout(() => {
-      const content = document.getElementById('bracketContent');
-      if (content && content.offsetParent !== null) alignLosersIndent(content);
-    }, 120);
+  const redraw = () => {
+    const content = document.getElementById('bracketContent');
+    if (content && content.offsetParent !== null) { alignLosersIndent(content); drawBracketLines(content); }
+  };
+  window.addEventListener('resize', () => { clearTimeout(t); t = setTimeout(redraw, 120); });
+  // Webfonts can land after first paint and shift box heights — redraw once more.
+  window.addEventListener('load', () => setTimeout(redraw, 60));
+}
+
+// ===== Bracket wiring prediction + connector lines =========================
+// computeWiring() runs the app's own propagateWinner on a deep clone with
+// sentinel names to learn where every match's winner and loser go. Slots are
+// blanked first (BYE markers kept) so predictions work mid-tournament, and
+// prelim losers' drops are pre-placed so first-open-slot scans stay honest.
+function computeWiring() {
+  const wiring = {};
+  if (!tournament) return wiring;
+  const real = tournament;
+  const isPool = real.type === 'pool' && !!real.bracket;
+  const cbReal = isPool ? real.bracket : real;
+  if (!cbReal || !cbReal.matches) return wiring; // seeding / pool-progress views
+  if (cbReal.fivePlayer) return wiring; // five-player tree draws its own lines
+
+  const collectOf = cb => (cb.type === 'single')
+    ? cb.matches.slice()
+    : cb.matches.winners.concat(cb.matches.losers);
+  const findIn = (cb, id) => collectOf(cb).find(m => m.id === id);
+  const snapshotOf = cb => {
+    const s = {};
+    collectOf(cb).forEach(m => { s[m.id] = [m.team1 || '', m.team2 || '']; });
+    return s;
+  };
+
+  for (const m0 of collectOf(cbReal)) {
+    if (m0.id === 'GF') continue;
+    const clone = JSON.parse(JSON.stringify(real));
+    const cb = isPool ? clone.bracket : clone;
+    const all = collectOf(cb);
+    // Blank every slot (keep BYE) so propagation guards never block.
+    all.forEach(m => {
+      if (m.team1 !== 'BYE') m.team1 = '';
+      if (m.team2 !== 'BYE') m.team2 = '';
+    });
+    // Prelim DE: winners-side losers take the first open losers slot, so
+    // pre-place every other real prelim's drop to keep that scan honest.
+    if (cb.type !== 'single' && cb.prelim && cb.prelim.hasPrelim) {
+      const lR0 = cb.matches.losers.filter(m => m.round === 0);
+      let wIdx = 0;
+      cb.matches.winners.forEach(p => {
+        if (!p.isPrelim || p.isWalkover) return;
+        const tgt = lR0[Math.floor(wIdx / 2)];
+        if (tgt && p.id !== m0.id) {
+          tgt[wIdx % 2 === 0 ? 'team1' : 'team2'] = '@@D@@';
+        }
+        wIdx++;
+      });
+    }
+    const cm = findIn(cb, m0.id);
+    if (!cm) continue;
+    if (isEmptySlot(cm.team1)) cm.team1 = '@@W@@';
+    if (isEmptySlot(cm.team2)) cm.team2 = '@@L@@';
+    const before = snapshotOf(cb);
+    tournament = clone;
+    try { propagateWinner(cm, cm.team1); } catch (e) { /* prediction only */ }
+    tournament = real;
+    const after = snapshotOf(cb);
+    const srcWinners = cm.id.indexOf('W-') === 0;
+    const singleBracket = cb.type === 'single';
+    for (const mid of Object.keys(after)) {
+      if (mid === m0.id) continue;
+      const b = before[mid], a = after[mid];
+      if (!b) continue;
+      ['team1', 'team2'].forEach((slot, si) => {
+        if (a[si] === b[si] || !a[si]) return;
+        const tm = findIn(cb, mid);
+        if (!tm) return;
+        if (!wiring[m0.id]) wiring[m0.id] = {};
+        const sameSide = singleBracket ? true : (srcWinners ? mid.indexOf('W-') === 0 : mid.indexOf('L-') === 0);
+        if (!wiring[m0.id].winTo && tm.round === cm.round + 1 && sameSide) {
+          wiring[m0.id].winTo = { id: mid, slot };
+        } else if (!wiring[m0.id].loseTo && cb.type !== 'single' && !sameSide) {
+          wiring[m0.id].loseTo = { id: mid, slot };
+        }
+      });
+    }
+  }
+  return wiring;
+}
+
+// "loser → Losers R2" style annotation for a winners-side match with a drop.
+function dropNoteFor(wiring, m, losersList) {
+  const w = wiring && wiring[m.id];
+  if (!w || !w.loseTo || !losersList || losersList.length === 0) return '';
+  const tm = losersList.find(x => x.id === w.loseTo.id);
+  if (!tm) return '';
+  const names = losersRoundNames(Math.max(...losersList.map(x => x.round)) + 1);
+  return 'loser → Losers ' + (names[tm.round] || 'R' + (tm.round + 1));
+}
+
+// Draw elbow connectors between bracket columns (replacing the old → arrows)
+// plus finals→Grand Final lines. Positions are measured from the DOM, so
+// variable box heights stay correct.
+function drawBracketLines(root, wiring) {
+  if (!root || root.querySelector('.fp-canvas')) return; // five-player tree has its own
+  if (!wiring) wiring = computeWiring();
+  root.querySelectorAll('svg.br-lines').forEach(s => s.remove());
+
+  const elbow = (sx, sy, tx, ty) => {
+    const midX = Math.round((sx + tx) / 2);
+    return `M ${Math.round(sx)} ${Math.round(sy)} H ${midX} V ${Math.round(ty)} H ${Math.round(tx)}`;
+  };
+  const slotY = (rect, slot) => rect.t + rect.h * (slot === 'team2' ? 0.68 : 0.35);
+  const makeSvg = (container, out) => {
+    if (!out) return;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'br-lines');
+    svg.setAttribute('width', container.offsetWidth);
+    svg.setAttribute('height', container.offsetHeight);
+    svg.innerHTML = out;
+    container.insertBefore(svg, container.firstChild);
+  };
+
+  // Winner-path connectors inside each bracket container.
+  root.querySelectorAll('.bracket').forEach(br => {
+    if (br.closest('.fp-wrap')) return;
+    const els = {};
+    br.querySelectorAll(':scope > .col > .match').forEach(el => { els[el.dataset.matchId] = el; });
+    const cRect = br.getBoundingClientRect();
+    let out = '';
+    Object.keys(wiring).forEach(id => {
+      const w = wiring[id];
+      if (!w || !w.winTo || !els[id] || !els[w.winTo.id]) return;
+      const s = els[id].getBoundingClientRect(), t = els[w.winTo.id].getBoundingClientRect();
+      out += `<path d="${elbow(s.right - cRect.left, s.top + s.height / 2 - cRect.top, t.left - cRect.left, slotY({ t: t.top - cRect.top, h: t.height }, w.winTo.slot))}"/>`;
+    });
+    makeSvg(br, out);
   });
+
+  // Double elim: both finals feed the Grand Final box.
+  const main = root.querySelector('.bracket-main');
+  const gfWrap = root.querySelector('.grand-final-wrap');
+  if (main && gfWrap) {
+    const cb = (tournament.type === 'pool' && tournament.bracket) ? tournament.bracket : tournament;
+    if (cb.type !== 'single' && cb.matches.winners.length > 0) {
+      const mRect = main.getBoundingClientRect();
+      const g = gfWrap.getBoundingClientRect();
+      const wMax = Math.max(...cb.matches.winners.map(m => m.round));
+      const finals = [cb.matches.winners.filter(m => m.round === wMax)[0].id];
+      if (cb.matches.losers.length > 0) {
+        const lMax = Math.max(...cb.matches.losers.map(m => m.round));
+        finals.push(cb.matches.losers.filter(m => m.round === lMax)[0].id);
+      }
+      let out = '';
+      finals.forEach((fid, i) => {
+        const el = main.querySelector(`[data-match-id="${fid}"]`);
+        if (!el) return;
+        const s = el.getBoundingClientRect();
+        const ty = g.top - mRect.top + g.height * (finals.length > 1 ? (i === 0 ? 0.3 : 0.7) : 0.5);
+        out += `<path d="${elbow(s.right - mRect.left, s.top + s.height / 2 - mRect.top, g.left - mRect.left, ty)}"/>`;
+      });
+      makeSvg(main, out);
+    }
+  }
 }
 
 /**
@@ -1681,6 +1840,7 @@ function renderPoolPlay() {
   content.innerHTML = html;
   alignLosersIndent(content);
   bindAlignLosersResize();
+  drawBracketLines(content);
 }
 
 /**
@@ -1706,7 +1866,6 @@ function renderSingleElimHTML(bracket) {
       html += renderMatch(m, round === finalRound ? 'final' : '');
     });
     html += '</div>';
-    if (round < totalRounds - 1) html += '<div class="arrow">→</div>';
   }
   html += '</div>';
 
@@ -1724,6 +1883,8 @@ function renderDoubleElimHTML(bracket) {
   if (!tournament.roundMaps) tournament.roundMaps = {};
   let html = '';
   const wRounds = bracket.totalRounds || Math.log2(bracket.bracketSize);
+  const wiring = computeWiring();
+  const lAllP = bracket.matches.losers;
 
   html += '<div class="bracket-main">';
   html += '<div class="bracket-stack">';
@@ -1739,10 +1900,9 @@ function renderDoubleElimHTML(bracket) {
     html += `<div class="col-label">Winners R${round + 1}</div>`;
     if (mapVal) html += `<div class="round-map-display">🗺 ${mapVal}</div>`;
     roundMatches.forEach(m => {
-      html += renderMatch(m, round === wRounds - 1 ? 'final' : '');
+      html += renderMatch(m, round === wRounds - 1 ? 'final' : '', null, dropNoteFor(wiring, m, lAllP));
     });
     html += '</div>';
-    if (round < wRounds - 1) html += '<div class="arrow">→</div>';
   }
   html += '</div>';
   html += '<div class="flow">↓ Loo-hoo-zuh-hers ↓</div>';
@@ -1766,7 +1926,6 @@ function renderDoubleElimHTML(bracket) {
         html += renderMatch(m, round === lRounds - 1 ? 'final' : '');
       });
       html += '</div>';
-      if (round < lRounds - 1) html += '<div class="arrow">→</div>';
     }
   }
   html += '</div>';
@@ -1831,7 +1990,6 @@ function renderSingleElim() {
       html += renderMatch(m, round === finalRound ? 'final' : '');
     });
     html += '</div>';
-    if (round < totalRounds - 1) html += '<div class="arrow">→</div>';
   }
   html += '</div>';
 
@@ -1841,6 +1999,7 @@ function renderSingleElim() {
   }
 
   content.innerHTML = html;
+  drawBracketLines(content);
 }
 
 // ---- Five-player tree layout (reference-chart style) ---------------------
@@ -1998,6 +2157,7 @@ function renderDoubleElim() {
 
   const hasPrelim = tournament.prelim && tournament.prelim.hasPrelim;
   const wRounds = tournament.totalRounds || Math.log2(tournament.bracketSize);
+  const wiring = computeWiring();
 
   html += '<div class="bracket-main">';
   html += '<div class="bracket-stack">';
@@ -2022,10 +2182,9 @@ function renderDoubleElim() {
     html += `<div class="col-label">${label}</div>`;
     if (mapVal) html += `<div class="round-map-display">🗺 ${mapVal}</div>`;
     roundMatches.forEach(m => {
-      html += renderMatch(m, round === wRounds - 1 ? 'final' : '');
+      html += renderMatch(m, round === wRounds - 1 ? 'final' : '', null, dropNoteFor(wiring, m, tournament.matches.losers));
     });
     html += '</div>';
-    if (round < wRounds - 1) html += '<div class="arrow">→</div>';
   }
   html += '</div>';
 
@@ -2062,7 +2221,6 @@ function renderDoubleElim() {
       html += renderMatch(m, round === lRounds - 1 ? 'final' : '');
     });
     html += '</div>';
-    if (round < lRounds - 1) html += '<div class="arrow">→</div>';
   }
   html += '</div>';
   } // end if lMatches.length > 0
@@ -2130,9 +2288,10 @@ function renderDoubleElim() {
   content.innerHTML = html;
   alignLosersIndent(content);
   bindAlignLosersResize();
+  drawBracketLines(content, wiring);
 }
 
-function renderMatch(m, cls = '', ph) {
+function renderMatch(m, cls = '', ph, dropNote) {
   const clsAttr = cls ? ` class="match ${cls}"` : ' class="match"';
   // Optional placeholder hints for empty slots (five-player tree layout).
   const t1 = m.team1 || (ph && ph.team1) || '—';
@@ -2161,6 +2320,7 @@ function renderMatch(m, cls = '', ph) {
     <div class="row ${winnerRow2}"><span class="team${t2ph}">${t2}</span></div>
     ${serverBadge}
     ${byeBadge}
+    ${dropNote ? `<div class="fp-drop">${dropNote}</div>` : ''}
   </div>`;
 }
 
