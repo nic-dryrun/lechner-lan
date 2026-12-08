@@ -168,6 +168,16 @@ table.seed-table { border-collapse:collapse; width:100%; font-size:13px; }
 .seed-lobby-card.b .seed-lobby-head { background:var(--ink); }
 .lobby-swap { background:var(--panel); border:2px solid var(--border); color:var(--muted); font-size:10px; font-weight:700; padding:3px 8px; cursor:pointer; text-transform:uppercase; letter-spacing:1px; flex-shrink:0; transition:background .12s,color .12s; }
 .lobby-swap:hover { background:var(--accent); color:#fff; }
+
+/* ===== LAN live view + publish bar ===== */
+.publish-bar { max-width:1000px; margin:0 auto 24px; display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+.btn-publish { background:var(--ink); color:#fff; border:2px solid var(--ink); padding:10px 18px; font-weight:700; letter-spacing:1.5px; text-transform:uppercase; font-size:12.5px; cursor:pointer; }
+.btn-publish:hover { background:var(--accent); border-color:var(--accent); }
+.publish-status { font-size:13px; color:var(--muted); font-weight:600; }
+.publish-cfg { width:100%; display:flex; gap:8px; align-items:center; flex-wrap:wrap; background:var(--card); border:2px solid var(--border); padding:12px 14px; }
+.publish-cfg label { font-size:11px; text-transform:uppercase; letter-spacing:1.5px; font-weight:700; width:100%; }
+.publish-cfg input { flex:1 1 320px; padding:8px 10px; border:2px solid var(--border); font-family:var(--body-font); font-size:13px; }
+.view-stamp { max-width:1000px; margin:0 auto 20px; text-align:center; font-size:12.5px; font-weight:700; letter-spacing:2px; text-transform:uppercase; color:var(--muted); }
   </style>
 </head>
 <body>
@@ -179,6 +189,18 @@ table.seed-table { border-collapse:collapse; width:100%; font-size:13px; }
 
 <div class="page-head">
   <h1>Lechner LAN Brackets</h1>
+</div>
+
+<div class="view-stamp" id="viewStamp" style="display:none;"></div>
+
+<div class="publish-bar" id="publishBar">
+  <button type="button" class="btn-publish" id="publishBtn">📡 Publish to LAN View</button>
+  <span class="publish-status" id="publishStatus"></span>
+  <div class="publish-cfg" id="publishCfg" style="display:none;">
+    <label>GitHub token — fine-grained, "Contents: Read and write" on nic-dryrun/lechnerlan (stored only in this browser)</label>
+    <input type="password" id="pubToken" placeholder="github_pat_… or ghp_…" autocomplete="off">
+    <button type="button" class="roster-mini" id="pubSaveBtn">Save token</button>
+  </div>
 </div>
 
 <div class="setup" id="setupPanel">
@@ -2434,7 +2456,103 @@ function saveTournament() {
   localStorage.setItem('lanTournament', JSON.stringify(tournament));
 }
 
+// ===== LAN LIVE VIEW: publish organizer state to current.json, viewers poll it =====
+// Organizer view (?view absent): "Publish" button PUTs the tournament JSON to the
+// repo via the GitHub Contents API (token kept in localStorage). Viewer view
+// (?view=current, also reachable at /current/): read-only render that polls
+// current.json every 10s and re-renders when it changes.
+const VIEW_MODE = new URLSearchParams(location.search).get('view') === 'current';
+const PUB_OWNER = 'nic-dryrun', PUB_REPO = 'lechnerlan', PUB_BRANCH = 'master';
+let lastPublishedJson = null;
+let lastPollAt = 0;
+
+function publishCfg() {
+  try { return JSON.parse(localStorage.getItem('lanPublishCfg')) || {}; } catch (e) { return {}; }
+}
+
+async function publishTournament() {
+  const statusEl = document.getElementById('publishStatus');
+  if (!tournament) { statusEl.textContent = 'Nothing to publish yet — start a tournament first.'; return; }
+  const cfg = publishCfg();
+  if (!cfg.token) {
+    document.getElementById('publishCfg').style.display = 'flex';
+    statusEl.textContent = 'Add your GitHub token below, then press Publish again.';
+    return;
+  }
+  const headers = { Authorization: 'Bearer ' + cfg.token, Accept: 'application/vnd.github+json' };
+  statusEl.textContent = 'Publishing…';
+  try {
+    // The Contents API needs the existing file's sha for updates (404 = first publish)
+    let sha;
+    const metaRes = await fetch(`https://api.github.com/repos/${PUB_OWNER}/${PUB_REPO}/contents/current.json?ref=${PUB_BRANCH}`, { headers });
+    if (metaRes.ok) {
+      sha = (await metaRes.json()).sha;
+    } else if (metaRes.status !== 404) {
+      throw new Error('file lookup failed: HTTP ' + metaRes.status);
+    }
+    const body = JSON.stringify(tournament);
+    const res = await fetch(`https://api.github.com/repos/${PUB_OWNER}/${PUB_REPO}/contents/current.json`, {
+      method: 'PUT',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message: 'Publish bracket update — ' + new Date().toLocaleString(),
+        content: btoa(unescape(encodeURIComponent(body))),
+        branch: PUB_BRANCH,
+        ...(sha ? { sha } : {})
+      })
+    });
+    if (res.ok) {
+      statusEl.textContent = '✅ Published — viewer pages update within ~1 minute.';
+    } else {
+      const err = await res.json().catch(() => ({}));
+      statusEl.textContent = '❌ Publish failed: ' + (err.message || 'HTTP ' + res.status);
+    }
+  } catch (e) {
+    statusEl.textContent = '❌ Publish failed: ' + e.message;
+  }
+}
+
+async function pollCurrent() {
+  try {
+    // ?t= busts both browser and Pages CDN caches
+    const res = await fetch('current.json?t=' + Date.now(), { cache: 'no-store' });
+    if (!res.ok) return; // not published yet (404)
+    const data = await res.json();
+    if (!data || !data.type) return; // placeholder file
+    const json = JSON.stringify(data);
+    if (json !== lastPublishedJson) {
+      lastPublishedJson = json;
+      tournament = data;
+      renderBracket();
+    }
+    lastPollAt = Date.now();
+  } catch (e) { /* offline or not published yet */ }
+  updateViewStamp();
+}
+
+function updateViewStamp() {
+  const el = document.getElementById('viewStamp');
+  if (!el) return;
+  if (lastPollAt && tournament) {
+    el.textContent = '🔴 Live view — updated ' + new Date(lastPollAt).toLocaleTimeString();
+  } else {
+    el.textContent = '⏳ Waiting for the organizer to publish a bracket…';
+  }
+}
+
+function initViewMode() {
+  document.getElementById('setupPanel').style.display = 'none';
+  const bar = document.getElementById('publishBar');
+  if (bar) bar.style.display = 'none';
+  const stamp = document.getElementById('viewStamp');
+  if (stamp) stamp.style.display = 'block';
+  updateViewStamp();
+  pollCurrent();
+  setInterval(pollCurrent, 10000);
+}
+
 function loadTournament() {
+  if (VIEW_MODE) { initViewMode(); return; }
   const saved = localStorage.getItem('lanTournament');
   if (saved) {
     tournament = JSON.parse(saved);
@@ -2842,7 +2960,15 @@ buildTeamInputs(parseInt(document.getElementById('participantCount').value));
 buildMapInputs();
 syncSeedLobbyDefault();
 
+document.getElementById('publishBtn').addEventListener('click', publishTournament);
+document.getElementById('pubSaveBtn').addEventListener('click', () => {
+  localStorage.setItem('lanPublishCfg', JSON.stringify({ token: document.getElementById('pubToken').value.trim() }));
+  document.getElementById('publishStatus').textContent = '✅ Token saved.';
+  document.getElementById('publishCfg').style.display = 'none';
+});
+
 document.addEventListener('click', (e) => {
+  if (VIEW_MODE) return; // read-only LAN view: matches are not clickable
   const matchEl = e.target.closest('.match');
   if (matchEl) {
     const matchId = matchEl.dataset.matchId;
