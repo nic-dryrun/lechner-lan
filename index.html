@@ -436,6 +436,21 @@ function markByeMatches(mainR1Matches, prelim, type) {
 
 function isEmptySlot(v) { return v === null || v === undefined || v === '' || v === '—'; }
 
+// Column labels for a losers bracket of any depth: the last round is always
+// the losers final (its winner meets the winners champion in the GF), so it
+// must be labeled 'Final' regardless of how many rounds precede it.
+function losersRoundNames(lRounds) {
+  const mid = ['QF', 'SF'];
+  const names = [];
+  for (let i = 0; i < lRounds - 1; i++) {
+    if (i === 0) names.push('R1');
+    else if (i <= mid.length) names.push(mid[i - 1]);
+    else names.push('R' + (i + 1));
+  }
+  names.push('Final');
+  return names;
+}
+
 /**
  * Place a losers-side drop for the prelim path.
  * canonMatch/canonSlot (optional): preferred slot — prelim losers pair into
@@ -1592,7 +1607,7 @@ function renderDoubleElimHTML(bracket) {
     for (let round = 0; round < lRounds; round++) {
       const roundMatches = lMatches.filter(m => m.round === round);
       if (roundMatches.length === 0) continue;
-      const roundNames = lRounds === 2 ? ['R1', 'Final'] : ['R1', 'QF', 'SF', 'Final'];
+      const roundNames = losersRoundNames(lRounds);
       const mapKey = `L-R${round}`;
       const mapVal = (tournament.roundMaps && tournament.roundMaps[mapKey]) || '';
       html += '<div class="col">';
@@ -1727,7 +1742,7 @@ function renderDoubleElim() {
   for (let round = 0; round < lRounds; round++) {
     const roundMatches = lMatches.filter(m => m.round === round);
     if (roundMatches.length === 0) continue;
-    const roundNames = lRounds === 2 ? ['R1', 'Final'] : ['R1', 'QF', 'SF', 'Final'];
+    const roundNames = losersRoundNames(lRounds);
     let mapKey;
     const sharedWinnersRound = round + 1;
     if (sharedWinnersRound < wRounds) {
