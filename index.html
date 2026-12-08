@@ -170,7 +170,7 @@ table.seed-table { border-collapse:collapse; width:100%; font-size:13px; }
 .lobby-swap:hover { background:var(--accent); color:#fff; }
 
 /* ===== LAN live view + publish bar ===== */
-.publish-bar { max-width:1000px; margin:0 auto 24px; display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+.publish-bar { width:100%; max-width:1600px; margin:14px auto 32px; display:flex; align-items:center; gap:12px; flex-wrap:wrap; justify-content:flex-start; }
 .btn-publish { background:var(--ink); color:#fff; border:2px solid var(--ink); padding:10px 18px; font-weight:700; letter-spacing:1.5px; text-transform:uppercase; font-size:12.5px; cursor:pointer; }
 .btn-publish:hover { background:var(--accent); border-color:var(--accent); }
 .publish-status { font-size:13px; color:var(--muted); font-weight:600; }
@@ -192,16 +192,6 @@ table.seed-table { border-collapse:collapse; width:100%; font-size:13px; }
 </div>
 
 <div class="view-stamp" id="viewStamp" style="display:none;"></div>
-
-<div class="publish-bar" id="publishBar">
-  <button type="button" class="btn-publish" id="publishBtn">📡 Publish to LAN View</button>
-  <span class="publish-status" id="publishStatus"></span>
-  <div class="publish-cfg" id="publishCfg" style="display:none;">
-    <label>GitHub token — fine-grained, "Contents: Read and write" on nic-dryrun/lechnerlan (stored only in this browser)</label>
-    <input type="password" id="pubToken" placeholder="github_pat_… or ghp_…" autocomplete="off">
-    <button type="button" class="roster-mini" id="pubSaveBtn">Save token</button>
-  </div>
-</div>
 
 <div class="setup" id="setupPanel">
   <h2>Tournament Setup <button class="setup-toggle" id="setupToggle" onclick="toggleSetup()">Hide ▲</button></h2>
@@ -312,6 +302,16 @@ table.seed-table { border-collapse:collapse; width:100%; font-size:13px; }
 
 <div class="bracket-area" id="bracketArea" style="display: none;">
   <div id="bracketContent"></div>
+</div>
+
+<div class="publish-bar" id="publishBar" style="display:none;">
+  <button type="button" class="btn-publish" id="publishBtn">📡 Publish to LAN View</button>
+  <span class="publish-status" id="publishStatus"></span>
+  <div class="publish-cfg" id="publishCfg" style="display:none;">
+    <label>GitHub token — fine-grained, "Contents: Read and write" on nic-dryrun/lechnerlan (stored only in this browser)</label>
+    <input type="password" id="pubToken" placeholder="github_pat_… or ghp_…" autocomplete="off">
+    <button type="button" class="roster-mini" id="pubSaveBtn">Save token</button>
+  </div>
 </div>
 
 <div class="modal-overlay" id="modalOverlay">
@@ -1447,6 +1447,11 @@ function renderBracket() {
   const content = document.getElementById('bracketContent');
   area.style.display = 'block';
   content.innerHTML = '';
+  // Publish bar lives under the bracket (organizer view only)
+  if (!VIEW_MODE) {
+    const bar = document.getElementById('publishBar');
+    if (bar) bar.style.display = 'flex';
+  }
 
   if (tournament.type === 'pool') {
     renderPoolPlay();
@@ -2565,6 +2570,8 @@ function resetTournament() {
     tournament = null;
     localStorage.removeItem('lanTournament');
     document.getElementById('bracketArea').style.display = 'none';
+    const bar = document.getElementById('publishBar');
+    if (bar) bar.style.display = 'none';
     document.getElementById('bracketContent').innerHTML = '';
     expandSetup();
   }
