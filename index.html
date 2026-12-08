@@ -91,6 +91,22 @@ h1 { font-family:var(--head-font); font-weight:400; letter-spacing:-1px; line-he
 .grand-final-wrap::before { content:"\26A1"; position:absolute; top:-13px; right:-9px; font-size:24px; }
 .grand-final-wrap .gf-note { font-size:10.5px; color:var(--muted); max-width:200px; line-height:1.45; text-align:center; font-family:var(--body-font); font-weight:600; }
 .grand-final-wrap .gf-note strong { color:var(--ink); }
+/* Five-player tree layout (reference-chart style) */
+.fp-wrap { overflow-x:auto; padding-bottom:8px; }
+.fp-canvas { position:relative; width:1420px; height:736px; }
+.fp-lines { position:absolute; left:0; top:0; pointer-events:none; }
+.fp-lines path { fill:none; stroke:var(--ink); stroke-width:2; opacity:.4; }
+.fp-lines path.dashed { stroke-dasharray:6 5; opacity:.55; }
+.fp-lines text { font-size:10px; font-weight:700; letter-spacing:1.5px; fill:var(--muted); text-transform:uppercase; font-family:var(--body-font); }
+.fp-pos { position:absolute; width:200px; }
+.fp-sec { position:absolute; margin-bottom:0; }
+.fp-flow { position:absolute; left:0; right:0; top:498px; text-align:center; color:var(--muted); font-size:13.5px; font-weight:600; margin:0; font-family:var(--body-font); }
+.fp-drop { font-size:10px; color:var(--muted); font-weight:700; letter-spacing:.4px; margin-top:5px; text-align:right; font-family:var(--body-font); }
+.fp-map { font-size:10.5px; color:var(--muted); font-weight:700; margin-top:3px; }
+.fp-champ-dashed { border:2px dashed var(--border); padding:22px 10px; text-align:center; color:var(--muted); font-weight:800; letter-spacing:1.5px; font-size:14px; margin-top:12px; }
+.fp-champ .gf-note { font-size:10.5px; color:var(--muted); line-height:1.45; font-family:var(--body-font); font-weight:600; margin-top:8px; }
+.fp-champ .gf-note strong { color:var(--ink); }
+.match .row .team.placeholder { color:var(--muted); font-style:italic; font-weight:600; }
 .bracket-main { display:flex; gap:28px; align-items:center; flex-wrap:wrap; }
 .bracket-stack { flex:1 1 550px; min-width:0; }
 .bracket-main .bracket-stack { display:flex; flex-direction:column; gap:0; }
@@ -1827,9 +1843,157 @@ function renderSingleElim() {
   content.innerHTML = html;
 }
 
+// ---- Five-player tree layout (reference-chart style) ---------------------
+// Fixed positions on a canvas, SVG elbow connectors measured from the DOM.
+const FP_POS = {
+  'W-1': [340, 64],   // M2 — top
+  'W-0': [60, 248],   // M1 — left middle
+  'W-2': [340, 316],  // M3 — under M2, fed by M1 winner + late entrant
+  'W-3': [630, 190],  // M5 — junction of M2/M3 winners
+  'W-4': [910, 272],  // M8 — Winners' Final (crossroads)
+  'L-0': [60, 560],   // M4 — A/B losers R1
+  'L-1': [340, 608],  // M6 — Losers R2
+  'L-2': [630, 560]   // M7 — Losers Final
+};
+const FP_DROPS = {
+  'W-0': 'loser → Losers R1',
+  'W-1': 'loser → Losers R1',
+  'W-2': 'loser → Losers R2',
+  'W-3': 'loser → Losers Final',
+  'W-4': 'loser → Grand Final if 1st loss'
+};
+const FP_PLACEHOLDERS = {
+  'L-0': { team1: 'loser of W-1', team2: 'loser of W-0' },
+  'L-1': { team1: 'winner of L-0', team2: 'loser of W-2' },
+  'L-2': { team1: 'winner of L-1', team2: 'loser of W-3' }
+};
+const FP_LINKS = [
+  ['W-0', 'W-2', 0.5],
+  ['W-1', 'W-3', 0.35],
+  ['W-2', 'W-3', 0.68],
+  ['W-3', 'W-4', 0.35],
+  ['L-2', 'W-4', 0.72],
+  ['L-0', 'L-1', 0.5],
+  ['L-1', 'L-2', 0.5]
+];
+
+function renderFivePlayerTree() {
+  const t = tournament;
+  if (!t.grandFinal) t.grandFinal = { id: 'GF', team1: null, team2: null, winner: null, server: null };
+  const gfMatch = t.grandFinal;
+  const byId = {};
+  t.matches.winners.concat(t.matches.losers).forEach(m => { byId[m.id] = m; });
+
+  let html = '<div class="fp-wrap"><div class="fp-canvas">';
+  html += '<svg class="fp-lines"></svg>';
+  html += '<div class="bracket-section-label winners fp-sec" style="left:0;top:0;">Winners Bracket</div>';
+
+  for (const id of Object.keys(FP_POS)) {
+    const m = byId[id];
+    if (!m) continue;
+    const pos = FP_POS[id];
+    html += `<div class="fp-pos" data-fp="${id}" style="left:${pos[0]}px;top:${pos[1]}px;">`;
+    html += renderMatch(m, id === 'W-4' ? 'final' : '', FP_PLACEHOLDERS[id]);
+    if (FP_DROPS[id]) html += `<div class="fp-drop">${FP_DROPS[id]}</div>`;
+    const mapKey = (id[0] === 'W' ? 'W-R' : 'L-R') + m.round;
+    const mapVal = t.roundMaps[mapKey] || '';
+    if (mapVal) html += `<div class="fp-map">🗺 ${mapVal}</div>`;
+    html += '</div>';
+  }
+
+  html += '<p class="fp-flow">↓ Loo-hoo-zuh-hers ↓</p>';
+  html += '<div class="bracket-section-label losers fp-sec" style="left:0;top:512px;">Losers Bracket</div>';
+
+  // Championship panel — mirrors the old floating GRAND FINAL logic.
+  const cross = t.matches.winners.find(m => m.isCrossroads);
+  const resetActive = !isEmptySlot(gfMatch.team1) || !isEmptySlot(gfMatch.team2);
+  html += '<div class="fp-pos fp-champ" data-fp="CHAMP" style="left:1170px;top:330px;width:230px;">';
+  html += '<div class="bracket-section-label" style="background:var(--yellow);color:var(--ink);">Championship</div>';
+  const gfMapVal = t.roundMaps['GF'] || '';
+  if (resetActive) {
+    if (gfMapVal) html += `<div class="fp-map">🗺 ${gfMapVal}</div>`;
+    html += renderMatch(gfMatch, 'final');
+    if (gfMatch.winner && gfMatch.winner !== 'BYE') {
+      html += `<div class="winner-banner"><span class="trophy">🏆</span>${gfMatch.winner}</div>`;
+    } else {
+      html += '<div class="winner-banner"><span class="trophy">🏆</span>Champion</div>';
+    }
+    html += '<div class="gf-note"><strong>Bracket reset:</strong> the undefeated finalist dropped the Winners\' Final, so the two finalists replay for the title.</div>';
+  } else if (cross && cross.winner) {
+    html += `<div class="winner-banner" style="margin-top:14px;"><span class="trophy">🏆</span>${cross.winner}</div>`;
+    html += '<div class="gf-note">Winners\' Final decided it — no reset needed.</div>';
+  } else {
+    html += '<div class="fp-champ-dashed">🏆 Champion</div>';
+    html += '<div class="gf-note">The Winners\' Final champion is crowned here — unless the losers\' champion wins it, forcing a reset between the two finalists.</div>';
+  }
+  html += '</div>';
+
+  html += '</div></div>';
+  return html;
+}
+
+// Draw elbow connectors between match boxes. Positions are measured from the
+// DOM after render so variable box heights (server badges, long names) stay correct.
+function drawFivePlayerLines(root) {
+  const canvas = root.querySelector('.fp-canvas');
+  if (!canvas) return;
+  const svg = canvas.querySelector('.fp-lines');
+  const cRect = canvas.getBoundingClientRect();
+  svg.setAttribute('width', canvas.offsetWidth);
+  svg.setAttribute('height', canvas.offsetHeight);
+  const rectOf = id => {
+    const el = canvas.querySelector(`[data-fp="${id}"] .match`);
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { l: r.left - cRect.left, r: r.right - cRect.left, t: r.top - cRect.top, h: r.height };
+  };
+  let out = '';
+  FP_LINKS.forEach(([from, to, f]) => {
+    const s = rectOf(from), tgt = rectOf(to);
+    if (!s || !tgt) return;
+    const sx = Math.round(s.r), sy = Math.round(s.t + s.h / 2);
+    const tx = Math.round(tgt.l), ty = Math.round(tgt.t + tgt.h * (f == null ? 0.5 : f));
+    const midX = Math.round((sx + tx) / 2);
+    out += `<path d="M ${sx} ${sy} H ${midX} V ${ty} H ${tx}"/>`;
+  });
+  // Winners' Final → Championship: dashed "winner" line, like the reference chart.
+  const s4 = rectOf('W-4');
+  const champEl = canvas.querySelector('[data-fp="CHAMP"]');
+  if (s4 && champEl) {
+    const r = champEl.getBoundingClientRect();
+    const sx = Math.round(s4.r), sy = Math.round(s4.t + s4.h / 2);
+    const tx = Math.round(r.left - cRect.left), ty = Math.round(r.top - cRect.top + 56);
+    const midX = Math.round((sx + tx) / 2);
+    out += `<path class="dashed" d="M ${sx} ${sy} H ${midX} V ${ty} H ${tx}"/>`;
+    out += `<text x="${sx + 6}" y="${sy - 8}">winner</text>`;
+  }
+  svg.innerHTML = out;
+}
+
+let _fpResizeBound = false;
+function bindFivePlayerResize() {
+  if (_fpResizeBound) return;
+  _fpResizeBound = true;
+  let t = null;
+  window.addEventListener('resize', () => {
+    clearTimeout(t);
+    t = setTimeout(() => {
+      const content = document.getElementById('bracketContent');
+      if (content && content.offsetParent !== null) drawFivePlayerLines(content);
+    }, 120);
+  });
+}
+
 function renderDoubleElim() {
   const content = document.getElementById('bracketContent');
   if (!tournament.roundMaps) tournament.roundMaps = {};
+  // Five-player brackets get the dedicated tree layout.
+  if (tournament.fivePlayer && tournament.matches.winners.length === 5) {
+    content.innerHTML = renderFivePlayerTree();
+    drawFivePlayerLines(content);
+    bindFivePlayerResize();
+    return;
+  }
   let html = '';
 
   const hasPrelim = tournament.prelim && tournament.prelim.hasPrelim;
@@ -1968,10 +2132,13 @@ function renderDoubleElim() {
   bindAlignLosersResize();
 }
 
-function renderMatch(m, cls = '') {
+function renderMatch(m, cls = '', ph) {
   const clsAttr = cls ? ` class="match ${cls}"` : ' class="match"';
-  const t1 = m.team1 || '—';
-  const t2 = m.team2 || '—';
+  // Optional placeholder hints for empty slots (five-player tree layout).
+  const t1 = m.team1 || (ph && ph.team1) || '—';
+  const t2 = m.team2 || (ph && ph.team2) || '—';
+  const t1ph = !m.team1 && ph && ph.team1 ? ' placeholder' : '';
+  const t2ph = !m.team2 && ph && ph.team2 ? ' placeholder' : '';
   
   // Detect BYE situations: only when one slot is literally 'BYE'
   const isBye = m.team1 === 'BYE' || m.team2 === 'BYE';
@@ -1990,8 +2157,8 @@ function renderMatch(m, cls = '') {
   return `<div${clsAttr} data-match-id="${m.id}">
     ${statusDot}
     <div class="round-tag">${m.id}</div>
-    <div class="row ${winnerRow1}"><span class="team">${t1}</span></div>
-    <div class="row ${winnerRow2}"><span class="team">${t2}</span></div>
+    <div class="row ${winnerRow1}"><span class="team${t1ph}">${t1}</span></div>
+    <div class="row ${winnerRow2}"><span class="team${t2ph}">${t2}</span></div>
     ${serverBadge}
     ${byeBadge}
   </div>`;
