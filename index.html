@@ -50,6 +50,7 @@ h1 { font-family:var(--head-font); font-weight:400; letter-spacing:-1px; line-he
 .bracket-section-label.winners { background:var(--accent); }
 .bracket-section-label.losers { background:var(--ink); }
 .bracket { display:flex; align-items:center; gap:20px; padding:6px 0; }
+/* margin-left is a no-JS fallback; alignLosersIndent() overrides it inline with the measured offset */
 .bracket.losers-bracket { margin-top:24px; margin-left:190px; }
 .col { display:flex; flex-direction:column; gap:16px; justify-content:center; }
 .col-label { font-size:10.5px; text-transform:uppercase; letter-spacing:2.5px; color:var(--muted); margin-bottom:2px; font-weight:700; font-family:var(--body-font); }
@@ -469,6 +470,40 @@ function losersRoundNames(lRounds) {
   for (let i = 0; i < lRounds - 1; i++) names.push('R' + (i + 1));
   names.push('Final');
   return names;
+}
+
+// Align the losers bracket's first column directly under the winners
+// bracket's second column. The fixed CSS indent drifts when match boxes
+// stretch with long team names, so we measure the actual offset instead.
+function alignLosersIndent(root) {
+  root.querySelectorAll('.bracket-stack').forEach(stack => {
+    const wBracket = stack.querySelector('.bracket:not(.losers-bracket)');
+    const lBracket = stack.querySelector('.bracket.losers-bracket');
+    if (!wBracket || !lBracket) return;
+    const cols = wBracket.querySelectorAll(':scope > .col');
+    if (cols.length >= 2) {
+      const off = cols[1].getBoundingClientRect().left - wBracket.getBoundingClientRect().left;
+      lBracket.style.marginLeft = Math.max(0, Math.round(off)) + 'px';
+    } else {
+      // Single winners column (e.g. 2-player DE): no second round to sit under.
+      lBracket.style.marginLeft = '0px';
+    }
+  });
+}
+
+// Re-measure on window resize (column widths can shift with viewport).
+let _alignLosersResizeBound = false;
+function bindAlignLosersResize() {
+  if (_alignLosersResizeBound) return;
+  _alignLosersResizeBound = true;
+  let t = null;
+  window.addEventListener('resize', () => {
+    clearTimeout(t);
+    t = setTimeout(() => {
+      const content = document.getElementById('bracketContent');
+      if (content && content.offsetParent !== null) alignLosersIndent(content);
+    }, 120);
+  });
 }
 
 /**
@@ -1557,6 +1592,8 @@ function renderPoolPlay() {
   }
 
   content.innerHTML = html;
+  alignLosersIndent(content);
+  bindAlignLosersResize();
 }
 
 /**
@@ -1826,6 +1863,8 @@ function renderDoubleElim() {
   html += '</div>'; // end bracket-main
 
   content.innerHTML = html;
+  alignLosersIndent(content);
+  bindAlignLosersResize();
 }
 
 function renderMatch(m, cls = '') {
