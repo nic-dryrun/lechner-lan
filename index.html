@@ -436,17 +436,12 @@ function markByeMatches(mainR1Matches, prelim, type) {
 
 function isEmptySlot(v) { return v === null || v === undefined || v === '' || v === '—'; }
 
-// Column labels for a losers bracket of any depth: the last round is always
-// the losers final (its winner meets the winners champion in the GF), so it
-// must be labeled 'Final' regardless of how many rounds precede it.
+// Column labels for a losers bracket of any depth: rounds are numbered
+// sequentially (matching the map-input placeholders) and the last round is
+// always the losers final — its winner meets the winners champion in the GF.
 function losersRoundNames(lRounds) {
-  const mid = ['QF', 'SF'];
   const names = [];
-  for (let i = 0; i < lRounds - 1; i++) {
-    if (i === 0) names.push('R1');
-    else if (i <= mid.length) names.push(mid[i - 1]);
-    else names.push('R' + (i + 1));
-  }
+  for (let i = 0; i < lRounds - 1; i++) names.push('R' + (i + 1));
   names.push('Final');
   return names;
 }
