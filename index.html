@@ -3013,30 +3013,41 @@ async function putCurrentJson(obj, message) {
   const cfg = publishCfg();
   if (!cfg.token) return { ok: false, needToken: true };
   const headers = { Authorization: 'Bearer ' + cfg.token, Accept: 'application/vnd.github+json' };
-  try {
-    let sha;
-    const metaRes = await fetch(`https://api.github.com/repos/${PUB_OWNER}/${PUB_REPO}/contents/current.json?ref=${PUB_BRANCH}`, { headers });
-    if (metaRes.ok) {
-      sha = (await metaRes.json()).sha;
-    } else if (metaRes.status !== 404) {
-      return { ok: false, error: 'file lookup failed: HTTP ' + metaRes.status };
+  let lastErr;
+  // Retry on sha mismatch (409/422 "does not match"): the file may have changed
+  // under us (organizer pushes from their side) or the metadata GET was served
+  // stale — refetch the sha and try again.
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    let res;
+    try {
+      let sha;
+      const metaRes = await fetch(`https://api.github.com/repos/${PUB_OWNER}/${PUB_REPO}/contents/current.json?ref=${PUB_BRANCH}`, { headers, cache: 'no-store' });
+      if (metaRes.ok) {
+        sha = (await metaRes.json()).sha;
+      } else if (metaRes.status !== 404) {
+        return { ok: false, error: 'file lookup failed: HTTP ' + metaRes.status };
+      }
+      res = await fetch(`https://api.github.com/repos/${PUB_OWNER}/${PUB_REPO}/contents/current.json`, {
+        method: 'PUT',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message,
+          content: btoa(unescape(encodeURIComponent(JSON.stringify(obj)))),
+          branch: PUB_BRANCH,
+          ...(sha ? { sha } : {})
+        })
+      });
+    } catch (e) {
+      return { ok: false, error: e.message };
     }
-    const res = await fetch(`https://api.github.com/repos/${PUB_OWNER}/${PUB_REPO}/contents/current.json`, {
-      method: 'PUT',
-      headers: { ...headers, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        message,
-        content: btoa(unescape(encodeURIComponent(JSON.stringify(obj)))),
-        branch: PUB_BRANCH,
-        ...(sha ? { sha } : {})
-      })
-    });
     if (res.ok) return { ok: true };
     const err = await res.json().catch(() => ({}));
-    return { ok: false, error: err.message || 'HTTP ' + res.status };
-  } catch (e) {
-    return { ok: false, error: e.message };
+    lastErr = err.message || 'HTTP ' + res.status;
+    const shaMismatch = /does not match/i.test(lastErr) || res.status === 409 || res.status === 422;
+    if (!shaMismatch || attempt === 3) break;
+    await new Promise(r => setTimeout(r, 400 * attempt)); // brief backoff, then refetch sha
   }
+  return { ok: false, error: lastErr };
 }
 
 function showTokenPrompt(statusEl) {
