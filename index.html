@@ -675,6 +675,41 @@ function generateBracket(playerCount, format, teamNames) {
   const matches = { winners: [], losers: [] };
   let wId = 0, lId = 0;
 
+  if (playerCount === 5) {
+    // Five-player double-elim — reference-diagram structure. No prelim column,
+    // no walkovers, no structural byes; every player is on the board early:
+    //   W-0 (M1) & W-1 (M2): Round 1. Losers drop to Losers R0 (B and A).
+    //   W-2 (M3): winner of M1 vs the late entrant (teams[0], top seed), who
+    //             skips Round 1 but plays immediately instead of waiting.
+    //   W-3 (M5): winner of M2 vs winner of M3. Loser drops to Losers R2 (D).
+    //   L-0 (M4): loser of M2 (A) vs loser of M1 (B).
+    //   L-1 (M6): winner of M4 vs loser of M3 (C).
+    //   L-2 (M7): winner of M6 vs loser of M5 (D) — losers final; its winner
+    //             is the losers champion.
+    //   W-4 (M8, crossroads / Winners' Final): winner of M5 vs losers champ.
+    //     Winner advances to the championship. If the loser is the undefeated
+    //     side it is their first loss → a reset match (GF) is played between
+    //     the two finalists; if the losers champ drops it, that is their second
+    //     loss → eliminated and W-4's winner is crowned directly.
+    const w5 = [mk('W-0', 0), mk('W-1', 0), mk('W-2', 1), mk('W-3', 2), mk('W-4', 3, { isCrossroads: true })];
+    matches.winners.push(...w5);
+    w5[0].team1 = teams[1] || null; w5[0].team2 = teams[2] || null;
+    w5[1].team1 = teams[3] || null; w5[1].team2 = teams[4] || null;
+    w5[2].team2 = teams[0] || null; // late entrant (top seed) skips Round 1
+    matches.losers.push(mk('L-0', 0), mk('L-1', 1), mk('L-2', 2));
+    return {
+      type: 'double',
+      matches,
+      byes: 0,
+      bracketSize: 4,
+      playerCount,
+      prelim: { hasPrelim: false, mainSize: 4, mainR1: 2, prelimMatches: 0, directTeams: 0, overflow: 0 },
+      totalRounds: 4,
+      fivePlayer: true,
+      grandFinal: { id: 'GF', team1: null, team2: null, winner: null, server: null }
+    };
+  }
+
   if (!prelim.hasPrelim) {
     // Standard power-of-2 double-elim
     for (let round = 0; round < rounds; round++) {
@@ -1812,7 +1847,9 @@ function renderDoubleElim() {
     const mapKey = `W-R${round}`;
     const mapVal = tournament.roundMaps[mapKey] || '';
     let label;
-    if (hasPrelim && round === 0) {
+    if (tournament.fivePlayer) {
+      label = ['Round 1', 'Round 2', 'Semifinal', 'Winners Final'][round] || `Winners R${round + 1}`;
+    } else if (hasPrelim && round === 0) {
       label = 'Prelim';
     } else {
       label = hasPrelim ? `Winners R${round}` : `Winners R${round + 1}`;
@@ -1842,11 +1879,16 @@ function renderDoubleElim() {
     if (roundMatches.length === 0) continue;
     const roundNames = losersRoundNames(lRounds);
     let mapKey;
-    const sharedWinnersRound = round + 1;
-    if (sharedWinnersRound < wRounds) {
-      mapKey = `W-R${sharedWinnersRound}`;
-    } else {
+    if (tournament.fivePlayer) {
+      // Five-player losers rounds don't align with winners rounds — own keys.
       mapKey = `L-R${round}`;
+    } else {
+      const sharedWinnersRound = round + 1;
+      if (sharedWinnersRound < wRounds) {
+        mapKey = `W-R${sharedWinnersRound}`;
+      } else {
+        mapKey = `L-R${round}`;
+      }
     }
     const mapVal = tournament.roundMaps[mapKey] || '';
     html += '<div class="col">';
@@ -1879,21 +1921,44 @@ function renderDoubleElim() {
     tournament.grandFinal = { id: 'GF', team1: null, team2: null, winner: null, server: null };
   }
   const gfMatch = tournament.grandFinal;
-  // Update team slots when champions are determined
-  if (wChamp) gfMatch.team1 = wChamp;
-  if (lChamp) gfMatch.team2 = lChamp;
+  // Update team slots when champions are determined. Five-player brackets fill
+  // the GF themselves — only a reset from the Winners' Final populates it.
+  if (!tournament.fivePlayer) {
+    if (wChamp) gfMatch.team1 = wChamp;
+    if (lChamp) gfMatch.team2 = lChamp;
+  }
 
   const gfMapVal = tournament.roundMaps['GF'] || '';
   html += '<div class="grand-final-wrap">';
   html += '<div class="col-label" style="color: var(--yellow); font-size: 10px; letter-spacing: 2px; font-weight: 900;">GRAND FINAL</div>';
-  if (gfMapVal) html += `<div class="round-map-display">🗺 ${gfMapVal}</div>`;
-  html += renderMatch(gfMatch, 'final');
-  if (gfMatch.winner && gfMatch.winner !== 'BYE') {
-    html += `<div class="winner-banner"><span class="trophy">🏆</span>${gfMatch.winner}</div>`;
+  if (tournament.fivePlayer) {
+    const cross = wMatches.find(m => m.isCrossroads);
+    const resetActive = !isEmptySlot(gfMatch.team1) || !isEmptySlot(gfMatch.team2);
+    if (resetActive) {
+      if (gfMapVal) html += `<div class="round-map-display">🗺 ${gfMapVal}</div>`;
+      html += renderMatch(gfMatch, 'final');
+      if (gfMatch.winner && gfMatch.winner !== 'BYE') {
+        html += `<div class="winner-banner"><span class="trophy">🏆</span>${gfMatch.winner}</div>`;
+      } else {
+        html += '<div class="winner-banner"><span class="trophy">🏆</span>Champion</div>';
+      }
+      html += '<div class="gf-note"><strong>Bracket reset:</strong> the undefeated finalist dropped the Winners\' Final, so the two finalists replay for the title.</div>';
+    } else if (cross && cross.winner) {
+      html += `<div class="winner-banner"><span class="trophy">🏆</span>${cross.winner}</div>`;
+      html += '<div class="gf-note">Winners\' Final decided it — no reset needed.</div>';
+    } else {
+      html += '<div class="gf-note">The Winners\' Final champion is crowned here — unless the losers\' champion wins it, forcing a reset between the two finalists.</div>';
+    }
   } else {
-    html += '<div class="winner-banner"><span class="trophy">🏆</span>Champion</div>';
+    if (gfMapVal) html += `<div class="round-map-display">🗺 ${gfMapVal}</div>`;
+    html += renderMatch(gfMatch, 'final');
+    if (gfMatch.winner && gfMatch.winner !== 'BYE') {
+      html += `<div class="winner-banner"><span class="trophy">🏆</span>${gfMatch.winner}</div>`;
+    } else {
+      html += '<div class="winner-banner"><span class="trophy">🏆</span>Champion</div>';
+    }
+    html += '<div class="gf-note"><strong>Reset rule:</strong> If the losers champion wins, they get one more match.</div>';
   }
-  html += '<div class="gf-note"><strong>Reset rule:</strong> If the losers champion wins, they get one more match.</div>';
   html += '</div>';
 
   html += '</div>'; // end bracket-main
@@ -2390,7 +2455,49 @@ function propagateWinner(match, winner) {
     const isWinnersMatch = match.id.startsWith('W-');
     const isLosersMatch = match.id.startsWith('L-');
 
-    if (isWinnersMatch) {
+    if (bracket.fivePlayer) {
+      // Five-player reference structure — fixed wiring, no prelim/bye logic:
+      //   W-0 → W-2.team1 + L-0.team2 (B) · W-1 → W-3.team1 + L-0.team1 (A)
+      //   W-2 → W-3.team2 + L-1.team2 (C) · W-3 → W-4.team1 + L-2.team2 (D)
+      //   W-4 (crossroads): loser on the undefeated side = first loss → GF reset;
+      //     losers champ dropping = second loss → eliminated, winner crowned.
+      //   L-0 → L-1.team1 · L-1 → L-2.team1 · L-2 winner → W-4.team2.
+      const wAll5 = bracket.matches.winners;
+      const lAll5 = bracket.matches.losers;
+      const byId5 = id => wAll5.find(m => m.id === id);
+      const setSlot5 = (m, slot, val) => { if (m && isEmptySlot(m[slot])) m[slot] = val; };
+
+      if (isWinnersMatch) {
+        if (match.id === 'W-0') { setSlot5(byId5('W-2'), 'team1', winner); setSlot5(lAll5[0], 'team2', loser); }
+        else if (match.id === 'W-1') { setSlot5(byId5('W-3'), 'team1', winner); setSlot5(lAll5[0], 'team1', loser); }
+        else if (match.id === 'W-2') { setSlot5(byId5('W-3'), 'team2', winner); setSlot5(lAll5[1], 'team2', loser); }
+        else if (match.id === 'W-3') { setSlot5(byId5('W-4'), 'team1', winner); setSlot5(lAll5[2], 'team2', loser); }
+        else if (match.id === 'W-4' && loser && loser !== 'BYE') {
+          const gf = bracket.grandFinal;
+          if (gf) {
+            if (loser === match.team1) {
+              // Undefeated side dropped the Winners' Final → championship reset.
+              gf.team1 = winner;
+              gf.team2 = loser;
+            } else {
+              // Losers champ eliminated → no reset; clear any stale GF slots.
+              gf.team1 = null;
+              gf.team2 = null;
+              gf.winner = null;
+            }
+          }
+        }
+      } else if (isLosersMatch) {
+        const nextL5 = lAll5.filter(m => m.round === match.round + 1);
+        if (nextL5.length > 0) {
+          setSlot5(nextL5[0], 'team1', winner);
+        } else {
+          // L-2 is the losers final: its winner meets the winners' finalist in W-4.
+          const cross5 = wAll5.find(m => m.isCrossroads);
+          if (cross5) setSlot5(cross5, 'team2', winner);
+        }
+      }
+    } else if (isWinnersMatch) {
       const nextRound = match.round + 1;
       const wAll = bracket.matches.winners;
       const nextWMatches = wAll.filter(m => m.round === nextRound);
@@ -2507,7 +2614,7 @@ function propagateWinner(match, winner) {
       }
     }
 
-    if (isLosersMatch) {
+    if (!bracket.fivePlayer && isLosersMatch) {
       const nextRound = match.round + 1;
       const lAll = bracket.matches.losers;
       const nextMatches = lAll.filter(m => m.round === nextRound);
@@ -3063,6 +3170,28 @@ function buildMapInputs() {
   const prelim = computePrelim(count);
   const hasPrelim = prelim.hasPrelim;
   const totalRounds = hasPrelim ? rounds + 1 : rounds;
+
+  if (format === 'double' && count === 5) {
+    // Five-player double-elim: reference-diagram structure — no prelim column.
+    const defs = [
+      ['W-R0', 'Round 1 map'],
+      ['W-R1', 'Round 2 map'],
+      ['W-R2', 'Semifinal map'],
+      ['W-R3', 'Winners Final map'],
+      ['L-R0', 'Losers R1 map'],
+      ['L-R1', 'Losers R2 map'],
+      ['L-R2', 'Losers Final map'],
+      ['GF', 'Grand Final (reset) map']
+    ];
+    defs.forEach(([key, ph]) => {
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.placeholder = ph;
+      inp.dataset.mapkey = key;
+      grid.appendChild(inp);
+    });
+    return;
+  }
 
   if (format === 'single') {
     if (hasPrelim) {
