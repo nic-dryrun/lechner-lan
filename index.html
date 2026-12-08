@@ -459,7 +459,7 @@ function computePrelim(playerCount) {
   // If playerCount is itself a power of 2, no prelim needed.
   if (p2 === playerCount) {
     return { hasPrelim: false, mainSize: playerCount, mainR1: playerCount / 2,
-             prelimMatches: 0, directTeams: 0, overflow: 0 };
+             prelimMatches: 0, directTeams: 0, overflow: 0, directInBye: false };
   }
   // directTeams: 1 if odd player count, 0 if even
   const directTeams = playerCount % 2;
@@ -471,8 +471,12 @@ function computePrelim(playerCount) {
   const advancing = prelimMatches + directTeams;
   const mainSize = nextPowerOf2(advancing);
   const mainR1 = mainSize / 2;
+  // When a structural bye slot exists (B >= 1), the direct entrant sits in it
+  // directly — no walkover match needed (e.g. N=5 -> B=1). The walkover is only
+  // kept when every main-R1 slot is full (B = 0, e.g. N=3, N=7).
+  const Lbye = r1Layout({ prelimMatches, directTeams, mainR1 }).bye;
   return { hasPrelim: true, mainSize, mainR1, prelimMatches,
-           directTeams, overflow };
+           directTeams, overflow, directInBye: directTeams >= 1 && Lbye >= 1 };
 }
 
 /**
@@ -480,9 +484,9 @@ function computePrelim(playerCount) {
  *   bye matches occupy indices 0..B-1, full matches follow.
  *
  * Tight sizing always satisfies 2F + B = T exactly (T = advancing teams).
- * The direct entrant's walkover lives in the Prelim column as an extra round-0
- * match (isWalkover), so it never occupies a main-R1 slot: byes here are only
- * structural (mainSize > T, e.g. N=9 -> 3 byes).
+ * When B >= 1 the direct entrant sits in bye slot 0 directly (prelim.directInBye)
+ * — no walkover match. The walkover only exists when B = 0 (N=3, N=7), living
+ * in the Prelim column as an extra round-0 match (isWalkover).
  */
 function r1Layout(prelim, type) {
   const T = prelim.prelimMatches + prelim.directTeams;
@@ -793,8 +797,9 @@ function generateBracket(playerCount, format, teamNames) {
       // With prelim: round 0 = Prelim, rounds 1..rounds = main R1..Final
       // Total rounds = rounds + 1
       const totalRounds = rounds + 1;
-      // Prelim round: the direct entrant's walkover first (if any), then real matches
-      if (prelim.directTeams >= 1) {
+      // Prelim round: the direct entrant's walkover first (only when no
+      // structural bye slot exists), then real matches.
+      if (prelim.directTeams >= 1 && !prelim.directInBye) {
         matches.push(mk(`S-${matchId}`, 0, { isPrelim: true, isWalkover: true }));
         matchId++;
       }
@@ -818,21 +823,27 @@ function generateBracket(playerCount, format, teamNames) {
       }
 
       let teamPtr = 0;
-      // Fill prelim matches: the walkover (direct entrant vs BYE) sits at index
-      // 0 when present, then real pairs.
-      const prelimMatchesArr = matches.filter(m => m.round === 0 && m.isPrelim);
-      if (prelim.directTeams >= 1 && prelimMatchesArr[0]) {
-        prelimMatchesArr[0].team1 = teams[teamPtr++] || null;
-        prelimMatchesArr[0].team2 = 'BYE';
-      }
-      for (let i = prelim.directTeams >= 1 ? 1 : 0; i < prelimMatchesArr.length; i++) {
-        prelimMatchesArr[i].team1 = teams[teamPtr++] || null;
-        prelimMatchesArr[i].team2 = teams[teamPtr++] || null;
-      }
       // Main R1: structural bye matches (mainSize > advancing teams) get 'BYE'
       // tokens so incoming winners auto-advance (see propagateWinner).
       const mainR1MatchesArr = matches.filter(m => m.round === 1);
       markByeMatches(mainR1MatchesArr, prelim, 'single');
+      // directInBye: seat the top seed directly in the first structural bye slot
+      // instead of running a redundant walkover match.
+      if (prelim.directInBye && mainR1MatchesArr[0]) {
+        mainR1MatchesArr[0].team1 = teams[teamPtr++] || null;
+      }
+      // Fill prelim matches: the walkover (direct entrant vs BYE) sits at index
+      // 0 when present, then real pairs.
+      const hasWalkover = prelim.directTeams >= 1 && !prelim.directInBye;
+      const prelimMatchesArr = matches.filter(m => m.round === 0 && m.isPrelim);
+      if (hasWalkover && prelimMatchesArr[0]) {
+        prelimMatchesArr[0].team1 = teams[teamPtr++] || null;
+        prelimMatchesArr[0].team2 = 'BYE';
+      }
+      for (let i = hasWalkover ? 1 : 0; i < prelimMatchesArr.length; i++) {
+        prelimMatchesArr[i].team1 = teams[teamPtr++] || null;
+        prelimMatchesArr[i].team2 = teams[teamPtr++] || null;
+      }
     }
 
     return {
@@ -928,8 +939,9 @@ function generateBracket(playerCount, format, teamNames) {
     // Winners: round 0 = Prelim, round 1 = Main R1, round 2..rounds = Main R2..Final
     const totalWRounds = rounds + 1; // prelim + main rounds
 
-    // Prelim round (round 0): the direct entrant's walkover first (if any), then real matches
-    if (prelim.directTeams >= 1) {
+    // Prelim round (round 0): the direct entrant's walkover first (only when no
+    // structural bye slot exists), then real matches.
+    if (prelim.directTeams >= 1 && !prelim.directInBye) {
       matches.winners.push(mk(`W-${wId}`, 0, { isPrelim: true, isWalkover: true }));
       wId++;
     }
@@ -953,19 +965,25 @@ function generateBracket(playerCount, format, teamNames) {
 
     // Assign teams to prelim and main R1
     let teamPtr = 0;
-    const prelimMatchesArr = matches.winners.filter(m => m.round === 0 && m.isPrelim);
-    if (prelim.directTeams >= 1 && prelimMatchesArr[0]) {
-      prelimMatchesArr[0].team1 = teams[teamPtr++] || null;
-      prelimMatchesArr[0].team2 = 'BYE';
-    }
-    for (let i = prelim.directTeams >= 1 ? 1 : 0; i < prelimMatchesArr.length; i++) {
-      prelimMatchesArr[i].team1 = teams[teamPtr++] || null;
-      prelimMatchesArr[i].team2 = teams[teamPtr++] || null;
-    }
     // Main R1: structural bye matches (mainSize > advancing teams) get 'BYE'
     // tokens so incoming winners auto-advance (see propagateWinner).
     const mainR1MatchesArr = matches.winners.filter(m => m.round === 1);
     markByeMatches(mainR1MatchesArr, prelim, 'double');
+    // directInBye: seat the top seed directly in the first structural bye slot
+    // instead of running a redundant walkover match.
+    if (prelim.directInBye && mainR1MatchesArr[0]) {
+      mainR1MatchesArr[0].team1 = teams[teamPtr++] || null;
+    }
+    const hasWalkover = prelim.directTeams >= 1 && !prelim.directInBye;
+    const prelimMatchesArr = matches.winners.filter(m => m.round === 0 && m.isPrelim);
+    if (hasWalkover && prelimMatchesArr[0]) {
+      prelimMatchesArr[0].team1 = teams[teamPtr++] || null;
+      prelimMatchesArr[0].team2 = 'BYE';
+    }
+    for (let i = hasWalkover ? 1 : 0; i < prelimMatchesArr.length; i++) {
+      prelimMatchesArr[i].team1 = teams[teamPtr++] || null;
+      prelimMatchesArr[i].team2 = teams[teamPtr++] || null;
+    }
 
     // Losers bracket (prelim path): exactly N-2 matches; every match eliminates
     // exactly one team — no walkovers, no dead slots.
@@ -2751,12 +2769,12 @@ function propagateWinner(match, winner) {
     const matchIndexInRound = roundMatches.indexOf(match);
 
     if (match.isPrelim) {
-      // The prelim column's index IS the main-R1 slot: the walkover sits at
-      // index 0, so its winner takes slot 0 and real prelim winners take slots
-      // 1..prelimMatches. If the partner slot is a 'BYE', auto-advance and
-      // cascade the win into the next round.
+      // The prelim column's index IS the main-R1 slot: with a walkover it sits
+      // at index 0; with directInBye the top seed already occupies bye slot 0,
+      // so real prelim winners shift to slots 1..prelimMatches. If the partner
+      // slot is a 'BYE', auto-advance and cascade the win into the next round.
       const mainR1Matches = nextMatches;
-      const s = matchIndexInRound;
+      const s = matchIndexInRound + (bracket.prelim.directInBye ? 1 : 0);
       const t = r1SlotFor(bracket.prelim, s, 'single');
       const target = mainR1Matches[t.match];
       if (target && isEmptySlot(target[t.slot])) {
@@ -2834,13 +2852,14 @@ function propagateWinner(match, winner) {
         const matchIndexInRound = roundMatches.indexOf(match);
 
         if (match.isPrelim) {
-          // The prelim column's index IS the main-R1 slot: the walkover sits at
-          // index 0, so its winner takes slot 0 and real prelim winners take
-          // slots 1..prelimMatches. If the partner is a 'BYE', auto-advance and
-          // cascade the win into the next round. The overflow check below is a
-          // safety net (column capacity always equals T).
+          // The prelim column's index IS the main-R1 slot: with a walkover it
+          // sits at index 0; with directInBye the top seed already occupies bye
+          // slot 0, so real prelim winners shift to slots 1..prelimMatches. If
+          // the partner is a 'BYE', auto-advance and cascade the win into the
+          // next round. The overflow check below is a safety net (column
+          // capacity always equals T).
           const mainR1Matches = nextWMatches;
-          const s = matchIndexInRound;
+          const s = matchIndexInRound + (bracket.prelim.directInBye ? 1 : 0);
           const L = r1Layout(bracket.prelim, 'double');
           if (s >= L.bye + 2 * L.full) {
             placeLoserDrop(winner, bracket);
@@ -3177,6 +3196,27 @@ document.getElementById('startBtn').addEventListener('click', () => {
 
   tournament = generateBracket(count, format, teamNames.length > 0 ? teamNames : null);
 
+  // Auto-resolve generation-time BYE matches (walkovers + directInBye seats):
+  // a real team paired with 'BYE' advances immediately — no confirmation click.
+  {
+    const wList = tournament.type === 'double' ? tournament.matches.winners : tournament.matches;
+    let guard = 0, changed = true;
+    while (changed && guard++ < 50) {
+      changed = false;
+      for (const m of wList) {
+        if (m.winner) continue;
+        const partnerBye = m.team1 === 'BYE' || m.team2 === 'BYE';
+        if (!partnerBye) continue; // only literal BYE matches (not late-entrant slots)
+        const real = m.team1 === 'BYE' ? m.team2 : m.team1;
+        if (real && real !== 'BYE') {
+          m.winner = real; // saveMatch records the winner before propagating
+          propagateWinner(m, real);
+          changed = true;
+        }
+      }
+    }
+  }
+
   // Collect round maps from setup panel
   const mapInputs = document.querySelectorAll('#mapInputsGrid input');
   tournament.roundMaps = {};
@@ -3290,7 +3330,8 @@ function toggleAcc(id) {
 const ROSTER = [
   'CrashOut', 'Cook_ed', 'McD00shh', 'Chopp_ed', 'GigaChad', 'SlurmMacKenzie',
   'NPC', 'PewPew', 'Sweaty', 'Goated', 'MyBad',
-  'KillBot', 'temu_nerdnic', 'mini_nerdnic', 'nerdnic', 'mico-nerdnic', 'nerdnicJR', 'Doomsday'
+  'KillBot', 'temu_nerdnic', 'mini_nerdnic', 'nerdnic', 'mico-nerdnic', 'nerdnicJR', 'Doomsday',
+  'mark00800e'
 ];
 
 function buildRoster() {
