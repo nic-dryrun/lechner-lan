@@ -2932,6 +2932,11 @@ function saveResult() {
       } else {
         gf.winner = winner;
       }
+    }
+    // Persist + redraw for BOTH branches — the reset match (GFR) needs this
+    // too, otherwise recording the decider does nothing visible and is lost
+    // on reload.
+    if (gf) {
       saveTournament();
       renderBracket();
     }
