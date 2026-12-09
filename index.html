@@ -195,6 +195,14 @@ table.seed-table { border-collapse:collapse; width:100%; font-size:13px; }
 .seed-team-avg { margin-top:10px; padding-top:8px; border-top:2px solid var(--border); display:flex; justify-content:space-between; font-family:var(--body-font); text-transform:uppercase; letter-spacing:1.5px; font-weight:700; font-size:11.5px; }
 .seed-stale { background:var(--red); color:#fff; border:none; padding:9px 14px; font-weight:700; font-size:13px; margin-bottom:16px; max-width:1100px; letter-spacing:.5px; }
 .seed-balance { display:inline-block; background:var(--panel); border:2px solid var(--border); padding:9px 14px; font-weight:700; font-size:13px; margin-bottom:20px; }
+.seed-bracket-flow { background:var(--panel); border:2px solid var(--border); padding:18px 20px 20px; margin-bottom:26px; max-width:1100px; }
+.seed-bf-label { display:block; font-size:11px; text-transform:uppercase; letter-spacing:2px; color:var(--muted); margin:0 0 8px; font-weight:700; }
+.seed-bf-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(225px,1fr)); gap:14px; margin-bottom:18px; }
+.seed-bf-card { background:var(--card); border:2px solid var(--border); padding:12px 14px; }
+.seed-bf-card input { width:100%; background:var(--card); border:2px solid var(--border); color:var(--ink); padding:8px 10px; font-size:14px; font-weight:600; font-family:var(--body-font); outline:none; margin-bottom:8px; }
+.seed-bf-card input:focus { box-shadow:3px 3px 0 var(--accent); }
+.seed-bf-members .seed-member { font-size:12.5px; padding:4px 2px; }
+.seed-bf-maps { border-top:2px solid var(--border); padding-top:14px; }
 .seed-round-label { font-size:12px; text-transform:uppercase; letter-spacing:2.5px; margin-bottom:10px; font-weight:700; display:inline-block; padding:6px 14px; color:#fff; background:var(--accent); }
 .seed-lobby-note { color:var(--muted); font-size:13px; font-weight:600; margin:0 0 12px; max-width:760px; }
 .seed-lobby-grid { display:flex; gap:18px; flex-wrap:wrap; margin-bottom:24px; max-width:1100px; }
@@ -425,6 +433,31 @@ function nextPowerOf2(n) {
   let p = 1;
   while (p < n) p *= 2;
   return p;
+}
+
+/**
+ * Auto-resolve generation-time BYE matches (walkovers + directInBye seats):
+ * a real team paired with 'BYE' advances immediately — no confirmation click.
+ * NOTE: propagateWinner reads the global `tournament`, so the new bracket must
+ * already be assigned to `tournament` before this runs.
+ */
+function autoResolveByes(t) {
+  const wList = t.type === 'double' ? t.matches.winners : t.matches;
+  let guard = 0, changed = true;
+  while (changed && guard++ < 50) {
+    changed = false;
+    for (const m of wList) {
+      if (m.winner) continue;
+      const partnerBye = m.team1 === 'BYE' || m.team2 === 'BYE';
+      if (!partnerBye) continue; // only literal BYE matches (not late-entrant slots)
+      const real = m.team1 === 'BYE' ? m.team2 : m.team1;
+      if (real && real !== 'BYE') {
+        m.winner = real; // saveMatch records the winner before propagating
+        propagateWinner(m, real);
+        changed = true;
+      }
+    }
+  }
 }
 
 /**
@@ -1424,6 +1457,11 @@ function renderSeeding() {
     html += renderSeedTeams();
   }
 
+  // Seeding → bracket flow panel (opened via the footer button)
+  if (tournament.bracketFlowOpen && tournament.teams && tournament.teams.length >= 2) {
+    html += renderBracketFlow();
+  }
+
   // Stats table
   html += '<div class="seed-table-wrap"><table class="seed-table">';
   html += '<thead><tr><th rowspan="2">Player</th>';
@@ -1459,6 +1497,7 @@ function renderSeeding() {
 
   content.innerHTML = html;
   renderSeedFooter();
+  if (tournament.bracketFlowOpen) buildSeedBracketMaps();
 }
 
 function escapeHtml(s) {
@@ -1469,15 +1508,22 @@ function renderSeedFooter() {
   const el = document.getElementById('seedActions');
   if (!el) return;
   const done = tournament.players.filter(seedPlayerComplete).length;
+  const hasTeams = tournament.teams && tournament.teams.length > 0;
+  const canBracket = hasTeams && tournament.teams.length >= 2;
   let html = `<span class="seed-progress">${done} / ${tournament.players.length} players complete</span>`;
+  const bracketBtn = canBracket
+    ? `<button class="btn" onclick="toggleBracketFlow()">${tournament.bracketFlowOpen ? '✕ Close Bracket Setup' : '🏆 Create Bracket'}</button>`
+    : '';
   if (seedingStatsComplete()) {
-    if (tournament.teams && tournament.teams.length > 0) {
+    if (hasTeams) {
       html += '<button class="btn" onclick="doGenerateTeams(true)">🔄 Regenerate Teams</button>';
+      html += bracketBtn;
       html += '<button class="btn btn-reset" onclick="editSeedStats()">✏ Edit Stats</button>';
     } else {
       html += '<button class="btn" onclick="doGenerateTeams(false)">⚡ Generate Teams</button>';
     }
-  } else if (tournament.teams && tournament.teams.length > 0) {
+  } else if (hasTeams) {
+    html += bracketBtn;
     html += '<button class="btn btn-reset" onclick="editSeedStats()">✏ Edit Stats</button>';
   }
   el.innerHTML = html;
@@ -1639,6 +1685,124 @@ function doGenerateTeams(isRegenerate) {
 
 function editSeedStats() {
   tournament.teams = null;
+  tournament.bracketFlowOpen = false;
+  saveTournament();
+  renderBracket();
+}
+
+// ===== SEEDING → BRACKET FLOW =====
+// Turns the balanced teams from the seeding phase straight into a knockout
+// bracket: pick single/double elim, rename teams, generate. The seeding
+// tournament is replaced by a normal bracket tournament; `fromSeeding` keeps
+// a record of how the teams were formed.
+
+function toggleBracketFlow(forceClose) {
+  const open = forceClose === true ? false : !tournament.bracketFlowOpen;
+  tournament.bracketFlowOpen = open;
+  if (open && !tournament.bracketFormat) tournament.bracketFormat = 'single';
+  saveTournament();
+  renderBracket();
+  if (open) {
+    const el = document.getElementById('seedBracketFlow');
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+}
+
+function renderBracketFlow() {
+  const fmt = tournament.bracketFormat || 'single';
+  let html = '<div class="seed-bracket-flow" id="seedBracketFlow">';
+  html += '<div class="seed-round-label">🏆 Bracket Setup</div>';
+  html += '<p class="seed-lobby-note">Turn the balanced teams above into a knockout bracket. Placement is randomized — rename teams however you like.</p>';
+  html += '<div class="setup-row"><div class="setup-group" style="max-width:300px;"><label>Bracket Format</label>';
+  html += '<select id="seedBracketFormat" onchange="onBracketFormatChange()">';
+  html += `<option value="single"${fmt === 'single' ? ' selected' : ''}>Single Elimination</option>`;
+  html += `<option value="double"${fmt === 'double' ? ' selected' : ''}>Double Elimination</option>`;
+  html += '</select></div></div>';
+  html += '<label class="seed-bf-label">Team Names</label>';
+  html += '<div class="seed-bf-grid">';
+  tournament.teams.forEach((team, ti) => {
+    const members = [...team.members].sort((a, b) => b.kd - a.kd);
+    html += '<div class="seed-bf-card">';
+    html += `<input type="text" data-team-index="${ti}" value="${escapeHtml(team.name || '')}" placeholder="Team ${ti + 1}">`;
+    html += '<div class="seed-bf-members">';
+    members.forEach(m => {
+      html += `<div class="seed-member"><span>${escapeHtml(m.name)}</span><span class="kd-badge">${m.kd.toFixed(2)}</span></div>`;
+    });
+    html += '</div></div>';
+  });
+  html += '</div>';
+  html += '<div class="seed-bf-maps"><label class="seed-bf-label">Maps per Round (optional)</label><div class="map-setup-grid" id="seedBracketMapGrid"></div></div>';
+  html += '<div class="seed-actions" style="margin:16px 0 0;">';
+  html += '<button class="btn" onclick="generateBracketFromSeeding()">⚡ Generate Bracket</button>';
+  html += '<button class="btn btn-reset" onclick="toggleBracketFlow(true)">Cancel</button>';
+  html += '</div></div>';
+  return html;
+}
+
+function onBracketFormatChange() {
+  const sel = document.getElementById('seedBracketFormat');
+  tournament.bracketFormat = sel ? sel.value : 'single';
+  saveTournament();
+  buildSeedBracketMaps();
+}
+
+// Populate the panel's optional maps grid for the currently selected format.
+function buildSeedBracketMaps() {
+  const grid = document.getElementById('seedBracketMapGrid');
+  if (!grid || !tournament.teams) return;
+  const sel = document.getElementById('seedBracketFormat');
+  const fmt = sel ? sel.value : (tournament.bracketFormat || 'single');
+  buildMapInputsInto(grid, tournament.teams.length, fmt);
+}
+
+function generateBracketFromSeeding() {
+  if (!tournament.teams || tournament.teams.length < 2) {
+    alert('Generate balanced teams first.');
+    return;
+  }
+  const sel = document.getElementById('seedBracketFormat');
+  const format = sel ? sel.value : 'single';
+
+  // Collect team names — blank entries fall back to "Team N"
+  const names = tournament.teams.map((t, i) => {
+    const inp = document.querySelector(`#seedBracketFlow input[data-team-index="${i}"]`);
+    const val = inp ? inp.value.trim() : '';
+    return val || t.name || `Team ${i + 1}`;
+  });
+  const dups = names.filter((n, i) => names.indexOf(n) !== i);
+  if (dups.length > 0 && !confirm(`Duplicate team name${dups.length > 1 ? 's' : ''}: ${[...new Set(dups)].join(', ')}.
+Bracket results may be hard to follow. Generate anyway?`)) {
+    return;
+  }
+
+  // Keep the seeding phase on record (team size, games, who was on which team)
+  const fromSeeding = {
+    playerCount: tournament.playerCount,
+    teamSize: tournament.teamSize,
+    numGames: tournament.numGames,
+    teams: tournament.teams.map(t => ({
+      name: t.name,
+      members: (t.members || []).map(m => m.name)
+    }))
+  };
+
+  const t = generateBracket(names.length, format, names);
+  t.roundMaps = {};
+  const mapGrid = document.getElementById('seedBracketMapGrid');
+  if (mapGrid) {
+    mapGrid.querySelectorAll('input').forEach(inp => {
+      const val = inp.value.trim();
+      if (val) t.roundMaps[inp.dataset.mapkey] = val;
+    });
+  }
+  t.fromSeeding = fromSeeding;
+  t.bracketFlowOpen = false;
+
+  // propagateWinner reads the global `tournament`, so point it at the new
+  // bracket before auto-resolving generation-time BYE walkovers (same order
+  // as the setup panel's Start button).
+  tournament = t;
+  autoResolveByes(t);
   saveTournament();
   renderBracket();
 }
@@ -1964,13 +2128,32 @@ function renderDoubleElimHTML(bracket) {
 
   const gfMapVal = (tournament.roundMaps && tournament.roundMaps['GF']) || '';
   html += '<div class="grand-final-wrap">';
-  html += '<div class="col-label" style="color: var(--yellow); font-size: 10px; letter-spacing: 2px; font-weight: 900;">GRAND FINAL</div>';
+  html += `<div class="col-label" style="color: var(--yellow); font-size: 10px; letter-spacing: 2px; font-weight: 900;">GRAND FINAL</div>`;
   if (gfMapVal) html += `<div class="round-map-display">🗺 ${gfMapVal}</div>`;
-  html += renderMatch(bracket.grandFinal, 'final');
-  if (bracket.grandFinal.winner && bracket.grandFinal.winner !== 'BYE') {
-    html += `<div class="winner-banner"><span class="trophy">🏆</span>${bracket.grandFinal.winner}</div>`;
+  const rmB = bracket.grandFinal.resetMatch;
+  if (bracket.grandFinal.reset && rmB) {
+    // Mirrors the five-player championship panel: while a bracket reset is
+    // live, the panel shows the decider card ONLY. The first GF result stays
+    // recorded in the data (recoverable via undo) — same as the 5-man, where
+    // the triggering game lives up in the tree and the panel holds one card.
+    html += renderMatch(rmB, 'final');
+    if (rmB.winner && rmB.winner !== 'BYE') {
+      html += `<div class="winner-banner"><span class="trophy">🏆</span>${rmB.winner}</div>`;
+      html += `<div class="gf-note"><strong>Bracket reset:</strong> the two finalists replayed for the title — ${escapeHtml(rmB.winner)} takes all.</div>`;
+    } else {
+      html += '<div class="winner-banner"><span class="trophy">🏆</span>Champion</div>';
+      html += '<div class="gf-note"><strong>Bracket reset:</strong> the undefeated finalist dropped the Grand Final, so the two finalists replay for the title.</div>';
+    }
+    html += '<div style="margin-top:10px;"><button class="btn btn-reset" style="font-size:11px;padding:6px 12px;" onclick="undoBracketReset()">↺ Undo reset</button></div>';
   } else {
-    html += '<div class="winner-banner"><span class="trophy">🏆</span>Champion</div>';
+    html += renderMatch(bracket.grandFinal, 'final');
+    if (bracket.grandFinal.winner && bracket.grandFinal.winner !== 'BYE') {
+      html += `<div class="winner-banner"><span class="trophy">🏆</span>${bracket.grandFinal.winner}</div>`;
+      html += '<div class="gf-note">Grand Final decided it — no reset needed.</div>';
+    } else {
+      html += '<div class="winner-banner"><span class="trophy">🏆</span>Champion</div>';
+      html += '<div class="gf-note"><strong>Reset rule:</strong> if the losers champion wins the Grand Final, a reset match appears — the two finalists replay for the title, winner takes all.</div>';
+    }
   }
   html += '</div>';
   html += '</div>'; // bracket-main
@@ -2291,13 +2474,31 @@ function renderDoubleElim() {
     }
   } else {
     if (gfMapVal) html += `<div class="round-map-display">🗺 ${gfMapVal}</div>`;
-    html += renderMatch(gfMatch, 'final');
-    if (gfMatch.winner && gfMatch.winner !== 'BYE') {
-      html += `<div class="winner-banner"><span class="trophy">🏆</span>${gfMatch.winner}</div>`;
+    const rm = gfMatch.resetMatch;
+    if (gfMatch.reset && rm) {
+      // Mirrors the five-player championship panel: while a bracket reset is
+      // live, the panel shows the decider card ONLY. The first GF result stays
+      // recorded in the data (recoverable via undo) — same as the 5-man, where
+      // the triggering game lives up in the tree and the panel holds one card.
+      html += renderMatch(rm, 'final');
+      if (rm.winner && rm.winner !== 'BYE') {
+        html += `<div class="winner-banner"><span class="trophy">🏆</span>${rm.winner}</div>`;
+        html += `<div class="gf-note"><strong>Bracket reset:</strong> the two finalists replayed for the title — ${escapeHtml(rm.winner)} takes all.</div>`;
+      } else {
+        html += '<div class="winner-banner"><span class="trophy">🏆</span>Champion</div>';
+        html += '<div class="gf-note"><strong>Bracket reset:</strong> the undefeated finalist dropped the Grand Final, so the two finalists replay for the title.</div>';
+      }
+      html += '<div style="margin-top:10px;"><button class="btn btn-reset" style="font-size:11px;padding:6px 12px;" onclick="undoBracketReset()">↺ Undo reset</button></div>';
     } else {
-      html += '<div class="winner-banner"><span class="trophy">🏆</span>Champion</div>';
+      html += renderMatch(gfMatch, 'final');
+      if (gfMatch.winner && gfMatch.winner !== 'BYE') {
+        html += `<div class="winner-banner"><span class="trophy">🏆</span>${gfMatch.winner}</div>`;
+        html += '<div class="gf-note">Grand Final decided it — no reset needed.</div>';
+      } else {
+        html += '<div class="winner-banner"><span class="trophy">🏆</span>Champion</div>';
+        html += '<div class="gf-note"><strong>Reset rule:</strong> if the losers champion wins the Grand Final, a reset match appears — the two finalists replay for the title, winner takes all.</div>';
+      }
     }
-    html += '<div class="gf-note"><strong>Reset rule:</strong> If the losers champion wins, they get one more match.</div>';
   }
   html += '</div>';
 
@@ -2333,7 +2534,7 @@ function renderMatch(m, cls = '', ph, dropNote) {
 
   return `<div${clsAttr} data-match-id="${m.id}">
     ${statusDot}
-    <div class="round-tag">${m.id}</div>
+    <div class="round-tag">${m.tag || m.id}</div>
     <div class="row ${winnerRow1}"><span class="team${t1ph}">${t1}</span></div>
     <div class="row ${winnerRow2}"><span class="team${t2ph}">${t2}</span></div>
     ${serverBadge}
@@ -2441,9 +2642,10 @@ function openModal(matchId) {
     return;
   }
 
-  // Handle Grand Final separately
-  if (matchId === 'GF') {
-    const match = (tournament.type === 'pool' && tournament.bracket) ? tournament.bracket.grandFinal : tournament.grandFinal;
+  // Handle Grand Final / bracket-reset match separately
+  if (matchId === 'GF' || matchId === 'GFR') {
+    const gfSrcModal = (tournament.type === 'pool' && tournament.bracket) ? tournament.bracket : tournament;
+    const match = matchId === 'GFR' ? (gfSrcModal.grandFinal && gfSrcModal.grandFinal.resetMatch) : gfSrcModal.grandFinal;
     if (!match) return;
     
     document.getElementById('team1Input').value = match.team1 || '';
@@ -2610,9 +2812,10 @@ function saveMatch() {
     return;
   }
 
-  // Handle Grand Final separately
-  if (currentMatchId === 'GF') {
-    const gf = (tournament.type === 'pool' && tournament.bracket) ? tournament.bracket.grandFinal : tournament.grandFinal;
+  // Handle Grand Final / bracket-reset match separately
+  if (currentMatchId === 'GF' || currentMatchId === 'GFR') {
+    const gfSrcSetup = (tournament.type === 'pool' && tournament.bracket) ? tournament.bracket : tournament;
+    const gf = currentMatchId === 'GFR' ? (gfSrcSetup.grandFinal && gfSrcSetup.grandFinal.resetMatch) : gfSrcSetup.grandFinal;
     if (!gf) return;
     const match = gf;
     
@@ -2705,11 +2908,30 @@ function saveResult() {
     return;
   }
 
-  // Handle Grand Final separately
-  if (currentMatchId === 'GF') {
-    const gf = (tournament.type === 'pool' && tournament.bracket) ? tournament.bracket.grandFinal : tournament.grandFinal;
-    if (gf) {
-      gf.winner = winner;
+  // Handle Grand Final / bracket-reset match separately
+  if (currentMatchId === 'GF' || currentMatchId === 'GFR') {
+    const gfSrc = (tournament.type === 'pool' && tournament.bracket) ? tournament.bracket : tournament;
+    const gf = gfSrc.grandFinal;
+    if (currentMatchId === 'GFR') {
+      // The reset match (the "another game" shown after a bracket reset) —
+      // its winner is crowned champion.
+      if (gf && gf.resetMatch) gf.resetMatch.winner = winner;
+    } else if (gf) {
+      // Standard DE follows the five-player crossroads rule: the first Grand
+      // Final result is recorded and kept on the card. If the losers champion
+      // won it, a SEPARATE reset match appears below — the two finalists
+      // replay for the title, winner takes all. If the undefeated finalist
+      // won, it's over — champion decided, no reset needed.
+      // team1 = undefeated finalist, team2 = losers champion
+      if (!gfSrc.fivePlayer && !gf.reset && gf.team1 && gf.team2 && winner === gf.team2) {
+        gf.winner = winner; // first-game result stays recorded
+        gf.reset = true;
+        gf.resetWinner = winner;
+        gf.tag = 'GF 1'; // first game gets a numbered tag; the decider carries "GF"
+        gf.resetMatch = { id: 'GFR', tag: 'GF', team1: gf.team1, team2: gf.team2, winner: null, server: gf.server || null };
+      } else {
+        gf.winner = winner;
+      }
       saveTournament();
       renderBracket();
     }
@@ -2740,6 +2962,19 @@ function saveResult() {
   }
 
   closeModal();
+}
+
+function undoBracketReset() {
+  const src = (tournament.type === 'pool' && tournament.bracket) ? tournament.bracket : tournament;
+  const gf = src.grandFinal;
+  if (!gf || !gf.reset) return;
+  gf.reset = false;
+  gf.resetWinner = null;
+  gf.winner = null;
+  gf.tag = null;
+  gf.resetMatch = null;
+  saveTournament();
+  renderBracket();
 }
 
 function propagateWinner(match, winner) {
@@ -3209,24 +3444,7 @@ document.getElementById('startBtn').addEventListener('click', () => {
 
   // Auto-resolve generation-time BYE matches (walkovers + directInBye seats):
   // a real team paired with 'BYE' advances immediately — no confirmation click.
-  {
-    const wList = tournament.type === 'double' ? tournament.matches.winners : tournament.matches;
-    let guard = 0, changed = true;
-    while (changed && guard++ < 50) {
-      changed = false;
-      for (const m of wList) {
-        if (m.winner) continue;
-        const partnerBye = m.team1 === 'BYE' || m.team2 === 'BYE';
-        if (!partnerBye) continue; // only literal BYE matches (not late-entrant slots)
-        const real = m.team1 === 'BYE' ? m.team2 : m.team1;
-        if (real && real !== 'BYE') {
-          m.winner = real; // saveMatch records the winner before propagating
-          propagateWinner(m, real);
-          changed = true;
-        }
-      }
-    }
-  }
+  autoResolveByes(tournament);
 
   // Collect round maps from setup panel
   const mapInputs = document.querySelectorAll('#mapInputsGrid input');
@@ -3306,7 +3524,10 @@ function collectTournamentNames() {
       }));
     } else if (tournament.type === 'double') {
       const all = [...(tournament.matches.winners || []), ...(tournament.matches.losers || [])];
-      if (tournament.grandFinal) all.push(tournament.grandFinal);
+      if (tournament.grandFinal) {
+        all.push(tournament.grandFinal);
+        if (tournament.grandFinal.resetMatch) all.push(tournament.grandFinal.resetMatch);
+      }
       all.forEach(m => {
         if (m.team1 && m.team1 !== 'BYE') names.add(m.team1);
         if (m.team2 && m.team2 !== 'BYE') names.add(m.team2);
@@ -3523,10 +3744,14 @@ document.getElementById('poolSize').addEventListener('change', () => {
 
 // Build map inputs in the setup panel based on format and participant count
 function buildMapInputs() {
-  const grid = document.getElementById('mapInputsGrid');
+  buildMapInputsInto(document.getElementById('mapInputsGrid'),
+    parseInt(document.getElementById('participantCount').value),
+    document.getElementById('tournamentFormat').value);
+}
+
+// Shared map-input builder — also used by the seeding → bracket flow panel.
+function buildMapInputsInto(grid, count, format) {
   grid.innerHTML = '';
-  const count = parseInt(document.getElementById('participantCount').value);
-  const format = document.getElementById('tournamentFormat').value;
 
   if (format === 'seeding') {
     // No maps needed for the seeding phase
