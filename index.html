@@ -2237,253 +2237,226 @@ const FP_LINKS = [
   ['L-1', 'L-2', 0.5]
 ];
 
-function renderFivePlayerTree() {
-  const t = tournament;
-  if (!t.grandFinal) t.grandFinal = { id: 'GF', team1: null, team2: null, winner: null, server: null };
-  const gfMatch = t.grandFinal;
+// ===== Shared double-elim tree layout =====================================
+// Every double-elim bracket (standard AND five-player) renders through this
+// one tree renderer: absolutely-positioned match cards on a canvas, SVG elbow
+// connectors measured from the DOM, and a Championship panel docked to the
+// right that the Grand Final wires into. The five-player bracket supplies
+// hand-tuned positions (the reference chart); every other bracket computes its
+// positions from the bracket shape. Same renderer, same look, for all of them.
+
+function deMatchNum(id) {
+  const n = parseInt(String(id).split('-')[1], 10);
+  return isNaN(n) ? 0 : n;
+}
+const _DE_BY_NUM = (a, b) => deMatchNum(a.id) - deMatchNum(b.id);
+
+// Build the layout model for a double-elim bracket.
+function computeDETree(t) {
+  const D = { LEFT: 50, COL: 290, ROW: 128, TOP: 64, CARD: 200, CHAMP_W: 230, CHAMP_GAP: 84, FLOW_GAP: 46 };
+  const wM = t.matches.winners;
+  const lM = t.matches.losers;
+
+  // ---- Five-player: hand-tuned reference-chart positions ----
+  if (t.fivePlayer) {
+    const positions = {};
+    const order = Object.keys(FP_POS);
+    order.forEach(id => { positions[id] = FP_POS[id].slice(); });
+    return {
+      fivePlayer: true,
+      positions, order,
+      placeholders: FP_PLACEHOLDERS,
+      drops: FP_DROPS,
+      links: FP_LINKS.map(l => l.slice()),
+      champSources: [{ id: 'W-4', frac: 0.3, dashed: true, label: 'winner' }],
+      champPos: { x: 1170, y: 330, w: 230 },
+      canvas: { w: 1420, h: 736 },
+      flowY: 498, losersLabelY: 512,
+      champLogic: 'crossroads'
+    };
+  }
+
+  // ---- Standard DE: compute positions from the bracket shape ----
+  const wiring = computeWiring();
+  // feeders: which matches send their WINNER into each match (winTo is same-side)
+  const feeders = {};
+  wM.concat(lM).forEach(m => {
+    const w = wiring[m.id];
+    if (w && w.winTo) (feeders[w.winTo.id] = feeders[w.winTo.id] || []).push(m.id);
+  });
+
+  const positions = {};
+  const order = [];
+  const wRounds = Array.from(new Set(wM.map(m => m.round))).sort((a, b) => a - b);
+  const lRounds = Array.from(new Set(lM.map(m => m.round))).sort((a, b) => a - b);
+
+  // Lay out one band (winners or losers). First round stacks from topY at ROW
+  // spacing; every later match sits at the average y of its feeders, so the
+  // bracket converges cleanly whether rounds halve (binary) or hold count
+  // (losers consolidation). Falls back to even spacing when a match has no
+  // recorded feeder (prelim byes, etc).
+  function layoutBand(matches, rounds, topY) {
+    if (!rounds.length) return topY;
+    const maxCount = Math.max.apply(null, rounds.map(r => matches.filter(m => m.round === r).length));
+    const bandH = maxCount * D.ROW;
+    const yTop = {};
+    rounds.forEach((r, ri) => {
+      const ms = matches.filter(m => m.round === r).sort(_DE_BY_NUM);
+      ms.forEach((m, i) => {
+        const x = D.LEFT + r * D.COL;
+        let y;
+        const fd = (feeders[m.id] || []).map(fid => yTop[fid]).filter(v => v != null);
+        if (ri > 0 && fd.length) {
+          y = fd.reduce((s, v) => s + v, 0) / fd.length;
+        } else if (ri === 0) {
+          y = topY + i * D.ROW;
+        } else {
+          y = topY + (bandH / ms.length) * (i + 0.5) - D.ROW / 2;
+        }
+        yTop[m.id] = Math.round(y);
+        positions[m.id] = [x, yTop[m.id]];
+        order.push(m.id);
+      });
+    });
+    return topY + bandH;
+  }
+
+  const winnersBottom = layoutBand(wM, wRounds, D.TOP);
+  const flowY = Math.round(winnersBottom + D.FLOW_GAP);
+  const losersTop = flowY + 44;
+  const losersBottom = layoutBand(lM, lRounds, losersTop);
+
+  // Connections between matches (winner advances). From the wiring winTo map.
+  const links = [];
+  wM.concat(lM).forEach(m => {
+    const w = wiring[m.id];
+    if (w && w.winTo) links.push([m.id, w.winTo.id, w.winTo.slot === 'team2' ? 0.68 : 0.35]);
+  });
+
+  // Finals that feed the championship panel.
+  const wFinalId = wRounds.length ? wM.filter(m => m.round === wRounds[wRounds.length - 1]).sort(_DE_BY_NUM)[0].id : null;
+  const lFinalId = lRounds.length ? lM.filter(m => m.round === lRounds[lRounds.length - 1]).sort(_DE_BY_NUM)[0].id : null;
+  const champSources = [];
+  if (wFinalId) champSources.push({ id: wFinalId, frac: 0.3, dashed: false });
+  if (lFinalId && lFinalId !== wFinalId) champSources.push({ id: lFinalId, frac: 0.7, dashed: false });
+
+  // Drop notes under winners matches ("loser -> Losers Rk").
+  const drops = {};
+  const lNames = losersRoundNames(lRounds.length);
+  wM.forEach(m => {
+    const w = wiring[m.id];
+    if (w && w.loseTo) {
+      const tgt = lM.find(x => x.id === w.loseTo.id);
+      if (tgt) drops[m.id] = 'loser → Losers ' + (lNames[tgt.round] || ('R' + (tgt.round + 1)));
+    }
+  });
+
+  // Championship panel: docked right of the last column, vertically centred
+  // between the two finals so both connector lines reach it cleanly.
+  const lastCol = Math.max(wRounds.length ? wRounds[wRounds.length - 1] : 0,
+                          lRounds.length ? lRounds[lRounds.length - 1] : 0);
+  const champX = D.LEFT + lastCol * D.COL + D.CARD + D.CHAMP_GAP;
+  const centerYs = [];
+  if (wFinalId && positions[wFinalId]) centerYs.push(positions[wFinalId][1] + D.CARD / 2);
+  if (lFinalId && positions[lFinalId]) centerYs.push(positions[lFinalId][1] + D.CARD / 2);
+  const midY = centerYs.length ? centerYs.reduce((s, v) => s + v, 0) / centerYs.length : (D.TOP + losersBottom) / 2;
+  const champY = Math.max(D.TOP, Math.round(midY - 110));
+
+  // Canvas size.
+  let maxX = 0, maxY = 0;
+  order.forEach(id => {
+    maxX = Math.max(maxX, positions[id][0] + D.CARD);
+    maxY = Math.max(maxY, positions[id][1] + D.CARD);
+  });
+  const canvasW = Math.max(maxX + 60, champX + D.CHAMP_W + 50);
+  const canvasH = Math.max(maxY + 50, losersBottom + 50, champY + 340);
+
+  return {
+    fivePlayer: false,
+    positions, order,
+    placeholders: {},
+    drops,
+    links,
+    champSources,
+    champPos: { x: champX, y: champY, w: D.CHAMP_W },
+    canvas: { w: Math.round(canvasW), h: Math.round(canvasH) },
+    flowY, losersLabelY: losersTop - 34,
+    champLogic: 'gf'
+  };
+}
+
+// Render the whole double-elim bracket as a tree.
+function renderDETree(t, L) {
   const byId = {};
   t.matches.winners.concat(t.matches.losers).forEach(m => { byId[m.id] = m; });
+  const wRounds = Array.from(new Set(t.matches.winners.map(m => m.round))).sort((a, b) => a - b);
+  const lRounds = Array.from(new Set(t.matches.losers.map(m => m.round))).sort((a, b) => a - b);
+  const wLast = wRounds.length ? wRounds[wRounds.length - 1] : -1;
+  const lLast = lRounds.length ? lRounds[lRounds.length - 1] : -1;
 
-  let html = '<div class="fp-wrap"><div class="fp-canvas">';
+  let html = '<div class="fp-wrap"><div class="fp-canvas" style="width:' + L.canvas.w + 'px;height:' + L.canvas.h + 'px;">';
   html += '<svg class="fp-lines"></svg>';
   html += '<div class="bracket-section-label winners fp-sec" style="left:0;top:0;">Winners Bracket</div>';
 
-  for (const id of Object.keys(FP_POS)) {
+  for (const id of L.order) {
     const m = byId[id];
     if (!m) continue;
-    const pos = FP_POS[id];
-    html += `<div class="fp-pos" data-fp="${id}" style="left:${pos[0]}px;top:${pos[1]}px;">`;
-    html += renderMatch(m, id === 'W-4' ? 'final' : '', FP_PLACEHOLDERS[id]);
-    if (FP_DROPS[id]) html += `<div class="fp-drop">${FP_DROPS[id]}</div>`;
-    const mapKey = (id[0] === 'W' ? 'W-R' : 'L-R') + m.round;
-    const mapVal = t.roundMaps[mapKey] || '';
-    if (mapVal) html += `<div class="fp-map">🗺 ${mapVal}</div>`;
-    html += '</div>';
-  }
-
-  html += '<p class="fp-flow">↓ Loo-hoo-zuh-hers ↓</p>';
-  html += '<div class="bracket-section-label losers fp-sec" style="left:0;top:512px;">Losers Bracket</div>';
-
-  // Championship panel — mirrors the old floating GRAND FINAL logic.
-  const cross = t.matches.winners.find(m => m.isCrossroads);
-  const resetActive = !isEmptySlot(gfMatch.team1) || !isEmptySlot(gfMatch.team2);
-  html += '<div class="fp-pos fp-champ" data-fp="CHAMP" style="left:1170px;top:330px;width:230px;">';
-  html += '<div class="bracket-section-label" style="background:var(--yellow);color:var(--ink);">Championship</div>';
-  const gfMapVal = t.roundMaps['GF'] || '';
-  if (resetActive) {
-    if (gfMapVal) html += `<div class="fp-map">🗺 ${gfMapVal}</div>`;
-    html += renderMatch(gfMatch, 'final');
-    if (gfMatch.winner && gfMatch.winner !== 'BYE') {
-      html += `<div class="winner-banner"><span class="trophy">🏆</span>${gfMatch.winner}</div>`;
-    } else {
-      html += '<div class="winner-banner"><span class="trophy">🏆</span>Champion</div>';
-    }
-    html += '<div class="gf-note"><strong>Bracket reset:</strong> the undefeated finalist dropped the Winners\' Final, so the two finalists replay for the title.</div>';
-  } else if (cross && cross.winner) {
-    html += `<div class="winner-banner" style="margin-top:14px;"><span class="trophy">🏆</span>${cross.winner}</div>`;
-    html += '<div class="gf-note">Winners\' Final decided it — no reset needed.</div>';
-  } else {
-    html += '<div class="fp-champ-dashed">🏆 Champion</div>';
-    html += '<div class="gf-note">The Winners\' Final champion is crowned here — unless the losers\' champion wins it, forcing a reset between the two finalists.</div>';
-  }
-  html += '</div>';
-
-  html += '</div></div>';
-  return html;
-}
-
-// Draw elbow connectors between match boxes. Positions are measured from the
-// DOM after render so variable box heights (server badges, long names) stay correct.
-function drawFivePlayerLines(root) {
-  const canvas = root.querySelector('.fp-canvas');
-  if (!canvas) return;
-  const svg = canvas.querySelector('.fp-lines');
-  const cRect = canvas.getBoundingClientRect();
-  svg.setAttribute('width', canvas.offsetWidth);
-  svg.setAttribute('height', canvas.offsetHeight);
-  const rectOf = id => {
-    const el = canvas.querySelector(`[data-fp="${id}"] .match`);
-    if (!el) return null;
-    const r = el.getBoundingClientRect();
-    return { l: r.left - cRect.left, r: r.right - cRect.left, t: r.top - cRect.top, h: r.height };
-  };
-  let out = '';
-  FP_LINKS.forEach(([from, to, f]) => {
-    const s = rectOf(from), tgt = rectOf(to);
-    if (!s || !tgt) return;
-    const sx = Math.round(s.r), sy = Math.round(s.t + s.h / 2);
-    const tx = Math.round(tgt.l), ty = Math.round(tgt.t + tgt.h * (f == null ? 0.5 : f));
-    const midX = Math.round((sx + tx) / 2);
-    out += `<path d="M ${sx} ${sy} H ${midX} V ${ty} H ${tx}"/>`;
-  });
-  // Winners' Final → Championship: dashed "winner" line, like the reference chart.
-  const s4 = rectOf('W-4');
-  const champEl = canvas.querySelector('[data-fp="CHAMP"]');
-  if (s4 && champEl) {
-    const r = champEl.getBoundingClientRect();
-    const sx = Math.round(s4.r), sy = Math.round(s4.t + s4.h / 2);
-    const tx = Math.round(r.left - cRect.left), ty = Math.round(r.top - cRect.top + 56);
-    const midX = Math.round((sx + tx) / 2);
-    out += `<path class="dashed" d="M ${sx} ${sy} H ${midX} V ${ty} H ${tx}"/>`;
-    out += `<text x="${sx + 6}" y="${sy - 8}">winner</text>`;
-  }
-  svg.innerHTML = out;
-}
-
-let _fpResizeBound = false;
-function bindFivePlayerResize() {
-  if (_fpResizeBound) return;
-  _fpResizeBound = true;
-  let t = null;
-  window.addEventListener('resize', () => {
-    clearTimeout(t);
-    t = setTimeout(() => {
-      const content = document.getElementById('bracketContent');
-      if (content && content.offsetParent !== null) drawFivePlayerLines(content);
-    }, 120);
-  });
-}
-
-function renderDoubleElim() {
-  const content = document.getElementById('bracketContent');
-  if (!tournament.roundMaps) tournament.roundMaps = {};
-  // Five-player brackets get the dedicated tree layout.
-  if (tournament.fivePlayer && tournament.matches.winners.length === 5) {
-    content.innerHTML = renderFivePlayerTree();
-    drawFivePlayerLines(content);
-    bindFivePlayerResize();
-    return;
-  }
-  let html = '';
-
-  const hasPrelim = tournament.prelim && tournament.prelim.hasPrelim;
-  const wRounds = tournament.totalRounds || Math.log2(tournament.bracketSize);
-  const wiring = computeWiring();
-
-  html += '<div class="bracket-main">';
-  html += '<div class="bracket-stack">';
-
-  html += '<div class="bracket-section-label winners">WINNERS BRACKET</div>';
-  html += '<div class="bracket">';
-  const wMatches = tournament.matches.winners;
-  for (let round = 0; round < wRounds; round++) {
-    const roundMatches = wMatches.filter(m => m.round === round);
-    if (roundMatches.length === 0) continue;
-    const mapKey = `W-R${round}`;
-    const mapVal = tournament.roundMaps[mapKey] || '';
-    let label;
-    if (tournament.fivePlayer) {
-      label = ['Round 1', 'Round 2', 'Semifinal', 'Winners Final'][round] || `Winners R${round + 1}`;
-    } else if (hasPrelim && round === 0) {
-      label = 'Prelim';
-    } else {
-      label = hasPrelim ? `Winners R${round}` : `Winners R${round + 1}`;
-    }
-    html += '<div class="col">';
-    html += `<div class="col-label">${label}</div>`;
-    if (mapVal) html += `<div class="round-map-display">🗺 ${mapVal}</div>`;
-    roundMatches.forEach(m => {
-      html += renderMatch(m, round === wRounds - 1 ? 'final' : '', null, dropNoteFor(wiring, m, tournament.matches.losers));
-    });
-    html += '</div>';
-  }
-  html += '</div>';
-
-  html += '<div class="flow">↓ Loo-hoo-zuh-hers ↓</div>';
-
-  html += '<div class="bracket-section-label losers">LOSERS BRACKET</div>';
-  html += '<div class="bracket losers-bracket">';
-  const lMatches = tournament.matches.losers;
-  if (lMatches.length === 0) {
-    html += '<div style="color: var(--muted); font-size: 13px; padding: 12px;">No losers bracket (2-player tournament)</div>';
-  } else {
-  const lRounds = Math.max(...lMatches.map(m => m.round)) + 1;
-  for (let round = 0; round < lRounds; round++) {
-    const roundMatches = lMatches.filter(m => m.round === round);
-    if (roundMatches.length === 0) continue;
-    const roundNames = losersRoundNames(lRounds);
+    const pos = L.positions[id];
+    html += '<div class="fp-pos" data-fp="' + id + '" style="left:' + pos[0] + 'px;top:' + pos[1] + 'px;">';
+    const isFinal = (id[0] === 'W' && m.round === wLast) || (id[0] === 'L' && m.round === lLast);
+    html += renderMatch(m, isFinal ? 'final' : '', (L.placeholders && L.placeholders[id]) || null);
+    if (L.drops && L.drops[id]) html += '<div class="fp-drop">' + L.drops[id] + '</div>';
+    // Map display — losers rounds share the winners round key where they run
+    // in parallel (matches the map-input builder), else their own key.
     let mapKey;
-    if (tournament.fivePlayer) {
-      // Five-player losers rounds don't align with winners rounds — own keys.
-      mapKey = `L-R${round}`;
-    } else {
-      const sharedWinnersRound = round + 1;
-      if (sharedWinnersRound < wRounds) {
-        mapKey = `W-R${sharedWinnersRound}`;
-      } else {
-        mapKey = `L-R${round}`;
-      }
-    }
-    const mapVal = tournament.roundMaps[mapKey] || '';
-    html += '<div class="col">';
-    html += `<div class="col-label">Losers ${roundNames[round] || 'R' + (round + 1)}</div>`;
-    if (mapVal) html += `<div class="round-map-display">🗺 ${mapVal}</div>`;
-    roundMatches.forEach(m => {
-      html += renderMatch(m, round === lRounds - 1 ? 'final' : '');
-    });
+    if (id[0] === 'W') mapKey = 'W-R' + m.round;
+    else if (!L.fivePlayer) {
+      const shared = m.round + 1;
+      mapKey = (shared <= wLast) ? ('W-R' + shared) : ('L-R' + m.round);
+    } else mapKey = 'L-R' + m.round;
+    const mapVal = (t.roundMaps && t.roundMaps[mapKey]) || '';
+    if (mapVal) html += '<div class="fp-map">🗺 ' + mapVal + '</div>';
     html += '</div>';
   }
-  html += '</div>';
-  } // end if lMatches.length > 0
 
-  html += '</div>'; // end bracket-stack
+  html += '<p class="fp-flow" style="top:' + L.flowY + 'px;">↓ Loo-hoo-zuh-hers ↓</p>';
+  html += '<div class="bracket-section-label losers fp-sec" style="left:0;top:' + L.losersLabelY + 'px;">Losers Bracket</div>';
 
-  // Find actual champions
-  const wFinal = wMatches.filter(m => m.round === wRounds - 1);
-  const wChamp = wFinal.length > 0 && wFinal[0].winner ? wFinal[0].winner : null;
+  // Championship panel.
+  const gfMatch = t.grandFinal;
+  html += '<div class="fp-pos fp-champ" data-fp="CHAMP" style="left:' + L.champPos.x + 'px;top:' + L.champPos.y + 'px;width:' + L.champPos.w + 'px;">';
+  html += '<div class="bracket-section-label" style="background:var(--yellow);color:var(--ink);">Championship</div>';
+  const gfMapVal = (t.roundMaps && t.roundMaps['GF']) || '';
 
-  let lChamp = null;
-  if (lMatches.length > 0) {
-    const lRoundsForChamp = Math.max(...lMatches.map(m => m.round)) + 1;
-    const lFinal = lMatches.filter(m => m.round === lRoundsForChamp - 1);
-    if (lFinal.length > 0 && lFinal[0].winner) lChamp = lFinal[0].winner;
-  }
-
-  // Get or create the Grand Final match (persisted in tournament data)
-  if (!tournament.grandFinal) {
-    tournament.grandFinal = { id: 'GF', team1: null, team2: null, winner: null, server: null };
-  }
-  const gfMatch = tournament.grandFinal;
-  // Update team slots when champions are determined. Five-player brackets fill
-  // the GF themselves — only a reset from the Winners' Final populates it.
-  if (!tournament.fivePlayer) {
-    if (wChamp) gfMatch.team1 = wChamp;
-    if (lChamp) gfMatch.team2 = lChamp;
-  }
-
-  const gfMapVal = tournament.roundMaps['GF'] || '';
-  html += '<div class="grand-final-wrap">';
-  html += '<div class="col-label" style="color: var(--yellow); font-size: 10px; letter-spacing: 2px; font-weight: 900;">GRAND FINAL</div>';
-  if (tournament.fivePlayer) {
-    const cross = wMatches.find(m => m.isCrossroads);
+  if (L.champLogic === 'crossroads') {
+    // Five-player: the Winners' Final (crossroads) feeds this panel.
+    const cross = t.matches.winners.find(m => m.isCrossroads);
     const resetActive = !isEmptySlot(gfMatch.team1) || !isEmptySlot(gfMatch.team2);
     if (resetActive) {
-      if (gfMapVal) html += `<div class="round-map-display">🗺 ${gfMapVal}</div>`;
+      if (gfMapVal) html += '<div class="fp-map">🗺 ' + gfMapVal + '</div>';
       html += renderMatch(gfMatch, 'final');
       if (gfMatch.winner && gfMatch.winner !== 'BYE') {
-        html += `<div class="winner-banner"><span class="trophy">🏆</span>${gfMatch.winner}</div>`;
+        html += '<div class="winner-banner"><span class="trophy">🏆</span>' + gfMatch.winner + '</div>';
       } else {
         html += '<div class="winner-banner"><span class="trophy">🏆</span>Champion</div>';
       }
       html += '<div class="gf-note"><strong>Bracket reset:</strong> the undefeated finalist dropped the Winners\' Final, so the two finalists replay for the title.</div>';
     } else if (cross && cross.winner) {
-      html += `<div class="winner-banner"><span class="trophy">🏆</span>${cross.winner}</div>`;
+      html += '<div class="winner-banner" style="margin-top:14px;"><span class="trophy">🏆</span>' + cross.winner + '</div>';
       html += '<div class="gf-note">Winners\' Final decided it — no reset needed.</div>';
     } else {
+      html += '<div class="fp-champ-dashed">🏆 Champion</div>';
       html += '<div class="gf-note">The Winners\' Final champion is crowned here — unless the losers\' champion wins it, forcing a reset between the two finalists.</div>';
     }
   } else {
-    if (gfMapVal) html += `<div class="round-map-display">🗺 ${gfMapVal}</div>`;
+    // Standard DE: the Grand Final between the two finalists feeds this panel.
+    if (gfMapVal) html += '<div class="fp-map">🗺 ' + gfMapVal + '</div>';
     const rm = gfMatch.resetMatch;
     if (gfMatch.reset && rm) {
-      // Mirrors the five-player championship panel: while a bracket reset is
-      // live, the panel shows the decider card ONLY. The first GF result stays
-      // recorded in the data (recoverable via undo) — same as the 5-man, where
-      // the triggering game lives up in the tree and the panel holds one card.
       html += renderMatch(rm, 'final');
       if (rm.winner && rm.winner !== 'BYE') {
-        html += `<div class="winner-banner"><span class="trophy">🏆</span>${rm.winner}</div>`;
-        html += `<div class="gf-note"><strong>Bracket reset:</strong> the two finalists replayed for the title — ${escapeHtml(rm.winner)} takes all.</div>`;
+        html += '<div class="winner-banner"><span class="trophy">🏆</span>' + rm.winner + '</div>';
+        html += '<div class="gf-note"><strong>Bracket reset:</strong> the two finalists replayed for the title — ' + escapeHtml(rm.winner) + ' takes all.</div>';
       } else {
         html += '<div class="winner-banner"><span class="trophy">🏆</span>Champion</div>';
         html += '<div class="gf-note"><strong>Bracket reset:</strong> the undefeated finalist dropped the Grand Final, so the two finalists replay for the title.</div>';
@@ -2492,7 +2465,7 @@ function renderDoubleElim() {
     } else {
       html += renderMatch(gfMatch, 'final');
       if (gfMatch.winner && gfMatch.winner !== 'BYE') {
-        html += `<div class="winner-banner"><span class="trophy">🏆</span>${gfMatch.winner}</div>`;
+        html += '<div class="winner-banner"><span class="trophy">🏆</span>' + gfMatch.winner + '</div>';
         html += '<div class="gf-note">Grand Final decided it — no reset needed.</div>';
       } else {
         html += '<div class="winner-banner"><span class="trophy">🏆</span>Champion</div>';
@@ -2502,12 +2475,101 @@ function renderDoubleElim() {
   }
   html += '</div>';
 
-  html += '</div>'; // end bracket-main
+  html += '</div></div>';
+  return html;
+}
 
-  content.innerHTML = html;
-  alignLosersIndent(content);
-  bindAlignLosersResize();
-  drawBracketLines(content, wiring);
+// Draw the SVG elbow connectors between cards. Positions are measured from the
+// DOM after render so variable box heights (server badges, long names) stay correct.
+function drawDETreeLines(root, L) {
+  const canvas = root.querySelector('.fp-canvas');
+  if (!canvas) return;
+  const svg = canvas.querySelector('.fp-lines');
+  const cRect = canvas.getBoundingClientRect();
+  svg.setAttribute('width', canvas.offsetWidth);
+  svg.setAttribute('height', canvas.offsetHeight);
+  const rectOf = id => {
+    const el = canvas.querySelector('[data-fp="' + id + '"] .match');
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { l: r.left - cRect.left, r: r.right - cRect.left, t: r.top - cRect.top, h: r.height };
+  };
+  let out = '';
+  const elbow = (sx, sy, tx, ty) => {
+    const midX = Math.round((sx + tx) / 2);
+    return 'M ' + sx + ' ' + sy + ' H ' + midX + ' V ' + ty + ' H ' + tx;
+  };
+  // Match-to-match winner connectors.
+  L.links.forEach(lk => {
+    const from = lk[0], to = lk[1], f = lk[2];
+    const s = rectOf(from), tgt = rectOf(to);
+    if (!s || !tgt) return;
+    const sx = Math.round(s.r), sy = Math.round(s.t + s.h / 2);
+    const tx = Math.round(tgt.l), ty = Math.round(tgt.t + tgt.h * (f == null ? 0.5 : f));
+    out += '<path d="' + elbow(sx, sy, tx, ty) + '"/>';
+  });
+  // Finals → Championship panel.
+  const champEl = canvas.querySelector('[data-fp="CHAMP"]');
+  if (champEl) {
+    const cr = champEl.getBoundingClientRect();
+    (L.champSources || []).forEach(cs => {
+      const s = rectOf(cs.id);
+      if (!s) return;
+      const sx = Math.round(s.r), sy = Math.round(s.t + s.h / 2);
+      const tx = Math.round(cr.left - cRect.left), ty = Math.round(cr.top - cRect.top + cr.height * (cs.frac == null ? 0.5 : cs.frac));
+      out += '<path' + (cs.dashed ? ' class="dashed"' : '') + ' d="' + elbow(sx, sy, tx, ty) + '"/>';
+      if (cs.label) out += '<text x="' + (sx + 6) + '" y="' + (sy - 8) + '">' + cs.label + '</text>';
+    });
+  }
+  svg.innerHTML = out;
+}
+
+let _deTreeResizeBound = false;
+function bindDETreeResize(drawFn) {
+  if (_deTreeResizeBound) return;
+  _deTreeResizeBound = true;
+  let t = null;
+  window.addEventListener('resize', () => {
+    clearTimeout(t);
+    t = setTimeout(() => {
+      const content = document.getElementById('bracketContent');
+      if (content && content.offsetParent !== null) drawFn(content);
+    }, 120);
+  });
+}
+function renderDoubleElim() {
+  const content = document.getElementById('bracketContent');
+  if (!tournament.roundMaps) tournament.roundMaps = {};
+  // Get or create the Grand Final match (persisted in tournament data).
+  if (!tournament.grandFinal) {
+    tournament.grandFinal = { id: 'GF', team1: null, team2: null, winner: null, server: null };
+  }
+  const gfMatch = tournament.grandFinal;
+  // Standard brackets fill the GF slots from the two finals; the five-player
+  // bracket fills the GF itself (only a reset from the Winners' Final populates it).
+  if (!tournament.fivePlayer) {
+    const wM = tournament.matches.winners;
+    const lM = tournament.matches.losers;
+    const wRounds = Array.from(new Set(wM.map(m => m.round))).sort((a, b) => a - b);
+    const lRounds = Array.from(new Set(lM.map(m => m.round))).sort((a, b) => a - b);
+    if (wRounds.length) {
+      const wf = wM.filter(m => m.round === wRounds[wRounds.length - 1]).sort(_DE_BY_NUM)[0];
+      if (wf && wf.winner) gfMatch.team1 = wf.winner;
+    }
+    if (lRounds.length) {
+      const lf = lM.filter(m => m.round === lRounds[lRounds.length - 1]).sort(_DE_BY_NUM)[0];
+      if (lf && lf.winner) gfMatch.team2 = lf.winner;
+    }
+  }
+  // Render through the shared tree layout (same renderer for standard + 5-man).
+  const L = computeDETree(tournament);
+  content.innerHTML = renderDETree(tournament, L);
+  const redraw = () => {
+    const c = document.getElementById('bracketContent');
+    if (c && c.offsetParent !== null) drawDETreeLines(c, L);
+  };
+  redraw();
+  bindDETreeResize(redraw);
 }
 
 function renderMatch(m, cls = '', ph, dropNote) {
