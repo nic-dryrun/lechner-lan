@@ -79,6 +79,9 @@ h1 { font-family:var(--head-font); font-weight:400; letter-spacing:-1px; line-he
 .tk-rowbar { position:absolute; left:0; top:0; bottom:0; background:var(--tkc,var(--accent)); opacity:.10; }
 .tk-rname { position:relative; flex:1; }
 .tk-rkd { position:relative; font-weight:800; font-variant-numeric:tabular-nums; }
+.tk-avg { display:flex; align-items:center; gap:8px; font-size:11.5px; padding:4px 0 0; margin-top:4px; border-top:1px solid var(--line); min-width:150px; }
+.tk-avg .tk-rname { font-weight:700; color:var(--muted); text-transform:uppercase; letter-spacing:.5px; font-size:10.5px; }
+.tk-avg .tk-rkd { color:var(--ink); }
 .bracket { display:flex; align-items:center; gap:46px; padding:6px 0; position:relative; }
 /* margin-left is a no-JS fallback; alignLosersIndent() overrides it inline with the measured offset */
 .bracket.losers-bracket { margin-top:24px; margin-left:190px; }
@@ -1807,9 +1810,17 @@ function teamKeyBarHTML() {
              '<span class="tk-rname">' + escapeHtml(m.name) + '</span>' +
              (kd === null ? '' : '<span class="tk-rkd">' + kd.toFixed(2) + '</span>') + '</div>';
     }).join('');
+    // Team average K/D footer (only when at least one member has a K/D)
+    var kdVals = (t.members || []).map(function (m) { return (m && typeof m.kd === 'number') ? m.kd : null; }).filter(function (v) { return v !== null; });
+    var avgHtml = '';
+    if (kdVals.length) {
+      var avg = kdVals.reduce(function (a, b) { return a + b; }, 0) / kdVals.length;
+      avgHtml = '<div class="tk-avg"><span class="tk-rname">Team avg</span><span class="tk-rkd">' + avg.toFixed(2) + '</span></div>';
+    }
     html += '<div class="tk-team" style="--tkc:' + col + '">';
     html += '<div class="tk-name">' + escapeHtml(t.name) + '</div>';
     if (members) html += '<div class="tk-rows">' + members + '</div>';
+    html += avgHtml;
     html += '</div>';
   });
   html += '</div></div>';
