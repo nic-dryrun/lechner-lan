@@ -64,6 +64,20 @@ h1 { font-family:var(--head-font); font-weight:400; letter-spacing:-1px; line-he
 .bracket-section-label { font-size:12px; text-transform:uppercase; letter-spacing:2.5px; margin-bottom:12px; font-weight:700; display:inline-block; padding:6px 14px; color:#fff; background:var(--accent); font-family:var(--body-font); }
 .bracket-section-label.winners { background:var(--accent); }
 .bracket-section-label.losers { background:var(--ink); }
+/* Teams key (seeding-generated brackets) */
+.tk-wrap { margin:0 0 22px; }
+.tk-head { display:flex; align-items:center; gap:10px; background:var(--ink); color:#fff; padding:9px 14px; cursor:pointer; user-select:none; }
+.tk-head .tk-t { font-size:11px; font-weight:700; letter-spacing:2.5px; text-transform:uppercase; }
+.tk-head .tk-arrow { margin-left:auto; font-size:12px; }
+.tk-head:hover { background:var(--accent); }
+.tk-body { padding:14px 2px 16px; display:flex; flex-wrap:wrap; gap:12px 34px; border-bottom:2px solid var(--border); }
+.tk-wrap.collapsed .tk-body { display:none; }
+.tk-team { min-width:150px; }
+.tk-name { font-weight:800; font-size:12.5px; text-transform:uppercase; letter-spacing:.8px; margin-bottom:4px; display:flex; align-items:center; gap:7px; }
+.tk-name::before { content:''; width:10px; height:10px; background:var(--tkc,var(--accent)); flex-shrink:0; }
+.tk-members { font-size:11.5px; font-weight:600; color:var(--muted); line-height:1.7; }
+.tk-m { cursor:help; }
+.tk-m:hover { color:var(--ink); border-bottom:1px dotted var(--muted); }
 .bracket { display:flex; align-items:center; gap:46px; padding:6px 0; position:relative; }
 /* margin-left is a no-JS fallback; alignLosersIndent() overrides it inline with the measured offset */
 .bracket.losers-bracket { margin-top:24px; margin-left:190px; }
@@ -1755,6 +1769,45 @@ function buildSeedBracketMaps() {
   buildMapInputsInto(grid, tournament.teams.length, fmt);
 }
 
+function teamKeyOpen() {
+  try { return localStorage.getItem('lechnerlan_teamkey_open') !== '0'; } catch (e) { return true; }
+}
+
+function toggleTeamKey() {
+  var open = !teamKeyOpen();
+  try { localStorage.setItem('lechnerlan_teamkey_open', open ? '1' : '0'); } catch (e) {}
+  var wrap = document.getElementById('tkWrap');
+  if (wrap) {
+    wrap.classList.toggle('collapsed', !open);
+    wrap.querySelector('.tk-arrow').textContent = open ? '\u25be' : '\u25b8';
+  }
+}
+
+function teamKeyBarHTML() {
+  var teams = tournament.fromSeeding.teams;
+  var open = teamKeyOpen();
+  var palette = ['var(--accent)', 'var(--green)', 'var(--red)', 'var(--ink)'];
+  var html = '<div class="tk-wrap' + (open ? '' : ' collapsed') + '" id="tkWrap">';
+  html += '<div class="tk-head" onclick="toggleTeamKey()">';
+  html += '<span class="tk-t">\u25a4 Teams</span>';
+  html += '<span class="tk-arrow">' + (open ? '\u25be' : '\u25b8') + '</span></div>';
+  html += '<div class="tk-body">';
+  teams.forEach(function (t, ti) {
+    var col = palette[ti % palette.length];
+    var members = (t.members || []).map(function (m) {
+      if (typeof m === 'string') return '<span class="tk-m">' + escapeHtml(m) + '</span>';
+      var kd = (typeof m.kd === 'number') ? m.kd.toFixed(2) : '';
+      return '<span class="tk-m"' + (kd ? ' title="K/D ' + kd + '"' : '') + '>' + escapeHtml(m.name) + '</span>';
+    }).join(' \u00b7 ');
+    html += '<div class="tk-team" style="--tkc:' + col + '">';
+    html += '<div class="tk-name">' + escapeHtml(t.name) + '</div>';
+    if (members) html += '<div class="tk-members">' + members + '</div>';
+    html += '</div>';
+  });
+  html += '</div></div>';
+  return html;
+}
+
 function generateBracketFromSeeding() {
   if (!tournament.teams || tournament.teams.length < 2) {
     alert('Generate balanced teams first.');
@@ -1782,7 +1835,7 @@ Bracket results may be hard to follow. Generate anyway?`)) {
     numGames: tournament.numGames,
     teams: tournament.teams.map(t => ({
       name: t.name,
-      members: (t.members || []).map(m => m.name)
+      members: (t.members || []).map(m => ({ name: m.name, kd: m.kd }))
     }))
   };
 
@@ -1913,6 +1966,11 @@ function renderBracket() {
   area.style.display = 'block';
   content.innerHTML = '';
   renderSummaryBar();
+  // Teams key above the bracket for seeding-generated tournaments
+  if (tournament.fromSeeding && tournament.fromSeeding.teams && tournament.fromSeeding.teams.length &&
+      tournament.type !== 'pool' && tournament.type !== 'seeding') {
+    content.insertAdjacentHTML('beforeend', teamKeyBarHTML());
+  }
   // Publish bar lives under the bracket (organizer view only)
   if (!VIEW_MODE) {
     const bar = document.getElementById('publishBar');
