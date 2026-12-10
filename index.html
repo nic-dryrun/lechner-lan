@@ -1966,11 +1966,6 @@ function renderBracket() {
   area.style.display = 'block';
   content.innerHTML = '';
   renderSummaryBar();
-  // Teams key above the bracket for seeding-generated tournaments
-  if (tournament.fromSeeding && tournament.fromSeeding.teams && tournament.fromSeeding.teams.length &&
-      tournament.type !== 'pool' && tournament.type !== 'seeding') {
-    content.insertAdjacentHTML('beforeend', teamKeyBarHTML());
-  }
   // Publish bar lives under the bracket (organizer view only)
   if (!VIEW_MODE) {
     const bar = document.getElementById('publishBar');
@@ -1991,6 +1986,13 @@ function renderBracket() {
     renderSingleElim();
   } else {
     renderDoubleElim();
+  }
+
+  // Teams key above the bracket for seeding-generated tournaments.
+  // Inserted AFTER the renderers run — they rewrite content.innerHTML,
+  // which would wipe the bar if it were added earlier.
+  if (tournament.fromSeeding && tournament.fromSeeding.teams && tournament.fromSeeding.teams.length) {
+    content.insertAdjacentHTML('afterbegin', teamKeyBarHTML());
   }
 }
 
