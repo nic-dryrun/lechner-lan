@@ -15,15 +15,11 @@ body { margin:0; font-family:var(--body-font); background:var(--bg); color:var(-
 .kicker { display:inline-block; font-size:12px; font-weight:700; letter-spacing:3px; text-transform:uppercase; color:#fff; background:var(--accent); padding:5px 14px; margin-bottom:20px; }
 h1 { font-family:var(--head-font); font-weight:400; letter-spacing:-1px; line-height:1; text-transform:uppercase; margin:0 0 6px; font-size:clamp(30px,5vw,52px); color:var(--ink); }
 .sub { text-align:center; color:var(--muted); margin:10px 0 0; font-size:14.5px; font-family:var(--body-font); font-weight:600; }
-.setup { max-width:620px; margin:0 auto 32px; background:var(--card); border:2px solid var(--border); padding:22px 26px; position:relative; }
-.setup h2 { margin:0 0 14px; font-size:13px; font-weight:700; text-transform:uppercase; letter-spacing:2.5px; color:var(--ink); font-family:var(--body-font); display:flex; align-items:center; justify-content:space-between; }
-.setup-toggle { background:var(--panel); border:2px solid var(--border); color:var(--ink); font-size:11px; font-weight:700; padding:5px 12px; cursor:pointer; text-transform:uppercase; letter-spacing:1px; font-family:var(--body-font); transition:background .12s,color .12s; }
-.setup-toggle:hover { background:var(--ink); color:#fff; }
-.setup-details { overflow:hidden; max-height:2000px; transition:max-height .35s ease,opacity .25s ease; opacity:1; }
-.setup.collapsed .setup-details { max-height:0; opacity:0; }
-.setup.collapsed { padding:14px 26px; }
-/* ===== Summary bar (layout C) + accordion setup sections ===== */
-.summary-bar { width:100%; max-width:1600px; margin:0 auto 18px; border:2px solid var(--border); background:var(--panel); padding:10px 16px; display:flex; align-items:center; gap:14px; flex-wrap:wrap; }
+/* ===== Joined setup frame: summary header row + setup content in ONE box ===== */
+.setup-frame { width:100%; max-width:1600px; margin:0 auto 18px; border:2px solid var(--border); background:var(--card); }
+.setup { background:var(--card); padding:18px 20px 20px; position:relative; }
+/* ===== Summary bar (joined header row) + accordion setup sections ===== */
+.summary-bar { border:none; border-bottom:2px solid var(--border); background:var(--panel); padding:10px 16px; display:flex; align-items:center; gap:14px; flex-wrap:wrap; }
 .summary-badge { background:var(--accent); color:#fff; font-size:11px; font-weight:700; letter-spacing:2px; text-transform:uppercase; padding:5px 12px; display:inline-flex; align-items:center; gap:7px; flex-shrink:0; }
 .summary-badge::before { content:''; width:7px; height:7px; border-radius:50%; background:#fff; animation:summaryPulse 1.6s infinite; }
 @keyframes summaryPulse { 0%,100%{opacity:1} 50%{opacity:.3} }
@@ -40,7 +36,7 @@ h1 { font-family:var(--head-font); font-weight:400; letter-spacing:-1px; line-he
 .setup-row { display:flex; gap:16px; margin-bottom:14px; flex-wrap:wrap; }
 .team-inputs-wrap { margin-top:14px; border-top:2px solid var(--border); padding-top:14px; margin-bottom:20px; }
 .team-inputs-wrap label, .setup-group label { display:block; font-size:11px; text-transform:uppercase; letter-spacing:2px; color:var(--muted); margin-bottom:8px; font-weight:700; font-family:var(--body-font); }
-.setup-group { flex:1; min-width:180px; }
+.setup-group { flex:1 1 180px; min-width:180px; max-width:340px; }
 .team-inputs-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(160px,1fr)); gap:8px; }
 .map-setup-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(140px,1fr)); gap:8px; }
 .team-inputs-grid .pool-group-label { grid-column:1/-1; font-size:11px; letter-spacing:2px; font-weight:700; color:var(--ink); margin-top:6px; text-transform:uppercase; padding:4px 0; border-bottom:2px solid var(--border); }
@@ -256,6 +252,7 @@ table.seed-table { border-collapse:collapse; width:100%; font-size:13px; }
 
 <div class="view-stamp" id="viewStamp" style="display:none;"></div>
 
+<div class="setup-frame" id="setupFrame">
 <div class="summary-bar" id="summaryBar" style="display:none;">
   <span class="summary-badge">Live</span>
   <strong class="summary-meta" id="summaryMeta"></strong>
@@ -264,7 +261,6 @@ table.seed-table { border-collapse:collapse; width:100%; font-size:13px; }
 </div>
 
 <div class="setup" id="setupPanel">
-  <h2>Tournament Setup <button class="setup-toggle" id="setupToggle" onclick="toggleSetup()">Hide ▲</button></h2>
   <div class="setup-details" id="setupDetails">
   <div class="acc-sec open" id="accPlayers">
   <button type="button" class="acc-head" onclick="toggleAcc('accPlayers')">Players &amp; Format</button>
@@ -382,6 +378,7 @@ table.seed-table { border-collapse:collapse; width:100%; font-size:13px; }
   </div>
   </div>
 </div>
+</div><!-- /setup-frame -->
 
 <div class="bracket-area" id="bracketArea" style="display: none;">
   <div id="bracketContent"></div>
@@ -3469,7 +3466,7 @@ async function pollCurrent() {
         document.getElementById('bracketArea').style.display = 'none';
         document.getElementById('bracketContent').innerHTML = '';
       } else {
-        tournament = data;
+        tournament = applyNameRenames(data);
         renderBracket();
       }
     }
@@ -3489,6 +3486,9 @@ function updateViewStamp() {
 }
 
 function initViewMode() {
+  const h1 = document.querySelector('.page-head h1');
+  if (h1) h1.textContent = 'Lechner LAN'; // viewer page: drop the "Brackets" suffix
+  document.getElementById('setupFrame').style.display = 'none';
   document.getElementById('setupPanel').style.display = 'none';
   const sb = document.getElementById('summaryBar');
   if (sb) sb.style.display = 'none';
@@ -3501,11 +3501,27 @@ function initViewMode() {
   setInterval(pollCurrent, 10000);
 }
 
+// One-time player renames applied to any saved or published state (idempotent):
+// old tag -> current tag. Applied on load so brackets published before the
+// rename catch up without touching match history.
+const NAME_RENAMES = { 'Cook_ed': 'Cooked', 'Chopp_ed': 'Chopped' };
+function applyNameRenames(obj) {
+  if (!obj) return obj;
+  let s = JSON.stringify(obj);
+  let changed = false;
+  for (const [oldName, newName] of Object.entries(NAME_RENAMES)) {
+    const token = '"' + oldName + '"';
+    if (s.includes(token)) { s = s.split(token).join('"' + newName + '"'); changed = true; }
+  }
+  return changed ? JSON.parse(s) : obj;
+}
+
 function loadTournament() {
   if (VIEW_MODE) { initViewMode(); return; }
   const saved = localStorage.getItem('lanTournament');
   if (saved) {
-    tournament = JSON.parse(saved);
+    tournament = applyNameRenames(JSON.parse(saved));
+    saveTournament(); // persist renames so they propagate to the published view
     renderBracket();
     collapseSetup(); // land on the compact summary-bar view
   }
@@ -3611,48 +3627,27 @@ document.getElementById('startBtn').addEventListener('click', () => {
 document.getElementById('resetBtn').addEventListener('click', resetTournament);
 
 document.getElementById('editSetupBtn').addEventListener('click', () => {
-  expandSetup();
-  document.getElementById('setupPanel').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  // One joined frame: Edit Setup slides the accordion open inside the same box
+  // and flips to "Close Setup"; clicking it again collapses back to the summary row.
+  const panel = document.getElementById('setupPanel');
+  if (panel.style.display === 'none') expandSetup();
+  else collapseSetup();
 });
 
-// Collapsible setup panel
-function toggleSetup() {
-  const panel = document.getElementById('setupPanel');
-  // Tournament running: collapse the whole card — the summary bar stays as
-  // the compact "collapsed" state and Edit Setup brings it back.
-  if (tournament && panel.style.display !== 'none') {
-    panel.style.display = 'none';
-    return;
-  }
-  panel.classList.toggle('collapsed');
-  const btn = document.getElementById('setupToggle');
-  if (panel.classList.contains('collapsed')) {
-    btn.textContent = 'Show ▼';
-  } else {
-    btn.textContent = 'Hide ▲';
-  }
+// Collapsible setup panel (contents of the joined frame, below the summary row)
+function setSetupBtnLabel(open) {
+  const btn = document.getElementById('editSetupBtn');
+  if (btn) btn.textContent = open ? '✕ Close Setup' : '✎ Edit Setup';
 }
 
 function collapseSetup() {
-  const panel = document.getElementById('setupPanel');
-  if (tournament) {
-    // Running: hide the entire card; summary bar remains visible.
-    panel.style.display = 'none';
-    return;
-  }
-  if (!panel.classList.contains('collapsed')) {
-    panel.classList.add('collapsed');
-    document.getElementById('setupToggle').textContent = 'Show ▼';
-  }
+  document.getElementById('setupPanel').style.display = 'none';
+  setSetupBtnLabel(false);
 }
 
 function expandSetup() {
-  const panel = document.getElementById('setupPanel');
-  panel.style.display = '';
-  if (panel.classList.contains('collapsed')) {
-    panel.classList.remove('collapsed');
-    document.getElementById('setupToggle').textContent = 'Hide ▲';
-  }
+  document.getElementById('setupPanel').style.display = '';
+  setSetupBtnLabel(true);
 }
 
 // ===== Summary bar + accordion setup sections =====
@@ -3707,10 +3702,9 @@ function toggleAcc(id) {
 
 // ===== ROSTER PICKER =====
 const ROSTER = [
-  'CrashOut', 'Cook_ed', 'McD00shh', 'Chopp_ed', 'GigaChad', 'SlurmMacKenzie',
-  'NPC', 'PewPew', 'Sweaty', 'Goated', 'MyBad',
-  'KillBot', 'temu_nerdnic', 'mini_nerdnic', 'nerdnic', 'mico-nerdnic', 'nerdnicJR', 'Doomsday',
-  'mark00800e'
+  'Chopped', 'Cooked', 'CrashOut', 'Doomsday', 'GigaChad', 'Goated', 'KillBot',
+  'mark00800e', 'mico-nerdnic', 'mini_nerdnic', 'MyBad', 'McD00shh', 'nerdnic',
+  'nerdnicJR', 'NPC', 'PewPew', 'SlurmMacKenzie', 'Sweaty', 'temu_nerdnic'
 ];
 
 function buildRoster() {
