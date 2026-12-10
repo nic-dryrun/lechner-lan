@@ -2123,38 +2123,16 @@ function renderDoubleElimHTML(bracket) {
     const lFinal = lMatches.filter(m => m.round === lRoundsForChamp - 1);
     if (lFinal.length > 0 && lFinal[0].winner) lChamp = lFinal[0].winner;
   }
-  if (wChamp) bracket.grandFinal.team1 = wChamp;
+  if (wChamp) { bracket.grandFinal.team1 = wChamp; bracket.grandFinal.undefeated = wChamp; }
   if (lChamp) bracket.grandFinal.team2 = lChamp;
 
   const gfMapVal = (tournament.roundMaps && tournament.roundMaps['GF']) || '';
   html += '<div class="grand-final-wrap">';
   html += `<div class="col-label" style="color: var(--yellow); font-size: 10px; letter-spacing: 2px; font-weight: 900;">GRAND FINAL</div>`;
-  if (gfMapVal) html += `<div class="round-map-display">🗺 ${gfMapVal}</div>`;
-  const rmB = bracket.grandFinal.resetMatch;
-  if (bracket.grandFinal.reset && rmB) {
-    // Mirrors the five-player championship panel: while a bracket reset is
-    // live, the panel shows the decider card ONLY. The first GF result stays
-    // recorded in the data (recoverable via undo) — same as the 5-man, where
-    // the triggering game lives up in the tree and the panel holds one card.
-    html += renderMatch(rmB, 'final');
-    if (rmB.winner && rmB.winner !== 'BYE') {
-      html += `<div class="winner-banner"><span class="trophy">🏆</span>${rmB.winner}</div>`;
-      html += `<div class="gf-note"><strong>Bracket reset:</strong> the two finalists replayed for the title — ${escapeHtml(rmB.winner)} takes all.</div>`;
-    } else {
-      html += '<div class="winner-banner"><span class="trophy">🏆</span>Champion</div>';
-      html += '<div class="gf-note"><strong>Bracket reset:</strong> the undefeated finalist dropped the Grand Final, so the two finalists replay for the title.</div>';
-    }
-    html += '<div style="margin-top:10px;"><button class="btn btn-reset" style="font-size:11px;padding:6px 12px;" onclick="undoBracketReset()">↺ Undo reset</button></div>';
-  } else {
-    html += renderMatch(bracket.grandFinal, 'final');
-    if (bracket.grandFinal.winner && bracket.grandFinal.winner !== 'BYE') {
-      html += `<div class="winner-banner"><span class="trophy">🏆</span>${bracket.grandFinal.winner}</div>`;
-      html += '<div class="gf-note">Grand Final decided it — no reset needed.</div>';
-    } else {
-      html += '<div class="winner-banner"><span class="trophy">🏆</span>Champion</div>';
-      html += '<div class="gf-note"><strong>Reset rule:</strong> if the losers champion wins the Grand Final, a reset match appears — the two finalists replay for the title, winner takes all.</div>';
-    }
-  }
+  // The SAME championship component every double-elimination bracket uses —
+  // GF card, conditional reset card, champion banner. Identical at every
+  // player count, including the pool→bracket path below.
+  html += championshipPanelHTML(bracket, gfMapVal, 'round-map-display');
   html += '</div>';
   html += '</div>'; // bracket-main
   return html;
@@ -2385,6 +2363,45 @@ function computeDETree(t) {
   };
 }
 
+// The championship panel — ONE component shared by every double-elimination
+// renderer (the tree layout AND the pool→bracket layout) so the Grand Final
+// card, the conditional reset card, and the champion banner look identical at
+// every player count. Flow: game 1 of the Grand Final between the two
+// finalists → if the previously undefeated finalist (gf.undefeated, the
+// winners-side entrant) loses it, both sit at one loss and a reset match
+// appears to decide the title; otherwise game 1 crowns the champion outright.
+function championshipPanelHTML(t, mapVal, mapCls) {
+  if (!t.grandFinal) t.grandFinal = { id: 'GF', team1: null, team2: null, winner: null, server: null };
+  const gf = t.grandFinal;
+  let html = '';
+  if (mapVal) html += '<div class="' + (mapCls || 'fp-map') + '">🗺 ' + mapVal + '</div>';
+  const rm = gf.resetMatch;
+  if (gf.reset && rm) {
+    // While a bracket reset is live the panel holds the decider card ONLY —
+    // the first game's result stays recorded in the data, same as the 5-man,
+    // where the triggering game lives up in the tree and the panel holds one
+    // card.
+    html += renderMatch(rm, 'final');
+    if (rm.winner && rm.winner !== 'BYE') {
+      html += '<div class="winner-banner"><span class="trophy">🏆</span>' + rm.winner + '</div>';
+      html += '<div class="gf-note"><strong>Bracket reset:</strong> the two finalists replayed for the title — ' + escapeHtml(rm.winner) + ' takes all.</div>';
+    } else {
+      html += '<div class="winner-banner"><span class="trophy">🏆</span>Champion</div>';
+      html += '<div class="gf-note"><strong>Bracket reset:</strong> the undefeated finalist dropped the Grand Final, so the two finalists replay for the title.</div>';
+    }
+  } else {
+    html += renderMatch(gf, 'final');
+    if (gf.winner && gf.winner !== 'BYE') {
+      html += '<div class="winner-banner"><span class="trophy">🏆</span>' + gf.winner + '</div>';
+      html += '<div class="gf-note">Grand Final decided it — no reset needed.</div>';
+    } else {
+      html += '<div class="winner-banner"><span class="trophy">🏆</span>Champion</div>';
+      html += '<div class="gf-note"><strong>Reset rule:</strong> if the losers champion wins the Grand Final, a reset match appears — the two finalists replay for the title, winner takes all.</div>';
+    }
+  }
+  return html;
+}
+
 // Render the whole double-elim bracket as a tree.
 function renderDETree(t, L) {
   const byId = {};
@@ -2449,29 +2466,10 @@ function renderDETree(t, L) {
       html += '<div class="gf-note">The Winners\' Final champion is crowned here — unless the losers\' champion wins it, forcing a reset between the two finalists.</div>';
     }
   } else {
-    // Standard DE: the Grand Final between the two finalists feeds this panel.
-    if (gfMapVal) html += '<div class="fp-map">🗺 ' + gfMapVal + '</div>';
-    const rm = gfMatch.resetMatch;
-    if (gfMatch.reset && rm) {
-      html += renderMatch(rm, 'final');
-      if (rm.winner && rm.winner !== 'BYE') {
-        html += '<div class="winner-banner"><span class="trophy">🏆</span>' + rm.winner + '</div>';
-        html += '<div class="gf-note"><strong>Bracket reset:</strong> the two finalists replayed for the title — ' + escapeHtml(rm.winner) + ' takes all.</div>';
-      } else {
-        html += '<div class="winner-banner"><span class="trophy">🏆</span>Champion</div>';
-        html += '<div class="gf-note"><strong>Bracket reset:</strong> the undefeated finalist dropped the Grand Final, so the two finalists replay for the title.</div>';
-      }
-      html += '<div style="margin-top:10px;"><button class="btn btn-reset" style="font-size:11px;padding:6px 12px;" onclick="undoBracketReset()">↺ Undo reset</button></div>';
-    } else {
-      html += renderMatch(gfMatch, 'final');
-      if (gfMatch.winner && gfMatch.winner !== 'BYE') {
-        html += '<div class="winner-banner"><span class="trophy">🏆</span>' + gfMatch.winner + '</div>';
-        html += '<div class="gf-note">Grand Final decided it — no reset needed.</div>';
-      } else {
-        html += '<div class="winner-banner"><span class="trophy">🏆</span>Champion</div>';
-        html += '<div class="gf-note"><strong>Reset rule:</strong> if the losers champion wins the Grand Final, a reset match appears — the two finalists replay for the title, winner takes all.</div>';
-      }
-    }
+    // Standard DE: the Grand Final between the two finalists feeds this panel
+    // through the SAME shared championship component the pool→bracket layout
+    // uses — one card, conditional reset, champion banner, no extras.
+    html += championshipPanelHTML(t, gfMapVal, 'fp-map');
   }
   html += '</div>';
 
@@ -2554,7 +2552,9 @@ function renderDoubleElim() {
     const lRounds = Array.from(new Set(lM.map(m => m.round))).sort((a, b) => a - b);
     if (wRounds.length) {
       const wf = wM.filter(m => m.round === wRounds[wRounds.length - 1]).sort(_DE_BY_NUM)[0];
-      if (wf && wf.winner) gfMatch.team1 = wf.winner;
+      // team1 = winners champion = the previously-UNDEFEATED finalist; the
+      // shared result handler keys the reset decision off this.
+      if (wf && wf.winner) { gfMatch.team1 = wf.winner; gfMatch.undefeated = wf.winner; }
     }
     if (lRounds.length) {
       const lf = lM.filter(m => m.round === lRounds[lRounds.length - 1]).sort(_DE_BY_NUM)[0];
@@ -2979,13 +2979,17 @@ function saveResult() {
       // its winner is crowned champion.
       if (gf && gf.resetMatch) gf.resetMatch.winner = winner;
     } else if (gf) {
-      // Standard DE follows the five-player crossroads rule: the first Grand
-      // Final result is recorded and kept on the card. If the losers champion
-      // won it, a SEPARATE reset match appears below — the two finalists
-      // replay for the title, winner takes all. If the undefeated finalist
-      // won, it's over — champion decided, no reset needed.
-      // team1 = undefeated finalist, team2 = losers champion
-      if (!gfSrc.fivePlayer && !gf.reset && gf.team1 && gf.team2 && winner === gf.team2) {
+      // ONE championship rule for every double-elimination size — no
+      // player-count special cases. The first championship game's result is
+      // recorded and kept on the card. If the previously-undefeated finalist
+      // (gf.undefeated — the winners-side entrant) LOST it, both finalists
+      // now sit at one loss: open the reset match and its winner takes all.
+      // If the undefeated finalist won, it's over — champion decided, no
+      // reset. The five-player GF is flagged gf.reset when the crossroads
+      // creates it (that card IS the reset game), so it falls to the else
+      // branch and simply records the champion.
+      const undefeated = gf.undefeated || gf.team1;
+      if (!gf.reset && gf.team1 && gf.team2 && winner !== undefeated) {
         gf.winner = winner; // first-game result stays recorded
         gf.reset = true;
         gf.resetWinner = winner;
@@ -3029,19 +3033,6 @@ function saveResult() {
   }
 
   closeModal();
-}
-
-function undoBracketReset() {
-  const src = (tournament.type === 'pool' && tournament.bracket) ? tournament.bracket : tournament;
-  const gf = src.grandFinal;
-  if (!gf || !gf.reset) return;
-  gf.reset = false;
-  gf.resetWinner = null;
-  gf.winner = null;
-  gf.tag = null;
-  gf.resetMatch = null;
-  saveTournament();
-  renderBracket();
 }
 
 function propagateWinner(match, winner) {
@@ -3123,14 +3114,24 @@ function propagateWinner(match, winner) {
           const gf = bracket.grandFinal;
           if (gf) {
             if (loser === match.team1) {
-              // Undefeated side dropped the Winners' Final → championship reset.
+              // Undefeated side dropped the Winners' Final → championship
+              // reset. The GF card IS the reset game: flag it (gf.reset) and
+              // record who was undefeated, so the shared championship handler
+              // crowns the GF winner instead of looking for yet another reset.
               gf.team1 = winner;
               gf.team2 = loser;
+              gf.undefeated = loser;
+              gf.reset = true;
+              gf.resetWinner = null;
+              gf.tag = null;
             } else {
               // Losers champ eliminated → no reset; clear any stale GF slots.
               gf.team1 = null;
               gf.team2 = null;
               gf.winner = null;
+              gf.undefeated = null;
+              gf.reset = false;
+              gf.resetMatch = null;
             }
           }
         }
