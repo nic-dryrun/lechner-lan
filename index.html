@@ -75,9 +75,10 @@ h1 { font-family:var(--head-font); font-weight:400; letter-spacing:-1px; line-he
 .tk-team { min-width:150px; }
 .tk-name { font-weight:800; font-size:12.5px; text-transform:uppercase; letter-spacing:.8px; margin-bottom:4px; display:flex; align-items:center; gap:7px; }
 .tk-name::before { content:''; width:10px; height:10px; background:var(--tkc,var(--accent)); flex-shrink:0; }
-.tk-members { font-size:11.5px; font-weight:600; color:var(--muted); line-height:1.7; }
-.tk-m { cursor:help; }
-.tk-m:hover { color:var(--ink); border-bottom:1px dotted var(--muted); }
+.tk-row { display:flex; align-items:center; gap:8px; font-size:11.5px; font-weight:600; padding:2.5px 0; position:relative; min-width:150px; }
+.tk-rowbar { position:absolute; left:0; top:0; bottom:0; background:var(--tkc,var(--accent)); opacity:.10; }
+.tk-rname { position:relative; flex:1; }
+.tk-rkd { position:relative; font-weight:800; font-variant-numeric:tabular-nums; }
 .bracket { display:flex; align-items:center; gap:46px; padding:6px 0; position:relative; }
 /* margin-left is a no-JS fallback; alignLosersIndent() overrides it inline with the measured offset */
 .bracket.losers-bracket { margin-top:24px; margin-left:190px; }
@@ -1795,13 +1796,20 @@ function teamKeyBarHTML() {
   teams.forEach(function (t, ti) {
     var col = palette[ti % palette.length];
     var members = (t.members || []).map(function (m) {
-      if (typeof m === 'string') return '<span class="tk-m">' + escapeHtml(m) + '</span>';
-      var kd = (typeof m.kd === 'number') ? m.kd.toFixed(2) : '';
-      return '<span class="tk-m"' + (kd ? ' title="K/D ' + kd + '"' : '') + '>' + escapeHtml(m.name) + '</span>';
-    }).join(' \u00b7 ');
+      if (typeof m === 'string') {
+        return '<div class="tk-row"><span class="tk-rowbar" style="width:0"></span>' +
+               '<span class="tk-rname">' + escapeHtml(m) + '</span></div>';
+      }
+      var kd = (typeof m.kd === 'number') ? m.kd : null;
+      // Bar scaled on a 0-2 K/D range, clamped to 100%
+      var pct = kd === null ? 0 : Math.max(0, Math.min(100, kd / 2 * 100));
+      return '<div class="tk-row"><span class="tk-rowbar" style="width:' + pct.toFixed(1) + '%"></span>' +
+             '<span class="tk-rname">' + escapeHtml(m.name) + '</span>' +
+             (kd === null ? '' : '<span class="tk-rkd">' + kd.toFixed(2) + '</span>') + '</div>';
+    }).join('');
     html += '<div class="tk-team" style="--tkc:' + col + '">';
     html += '<div class="tk-name">' + escapeHtml(t.name) + '</div>';
-    if (members) html += '<div class="tk-members">' + members + '</div>';
+    if (members) html += '<div class="tk-rows">' + members + '</div>';
     html += '</div>';
   });
   html += '</div></div>';
