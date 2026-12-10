@@ -1915,9 +1915,9 @@ function renderSeedLobbies() {
     for (let g = 0; g < r; g++) { if (!seedGameComplete(g)) { ready = false; break; } }
     if (ready) {
       html += seedLobbyRoundHtml(r, seedSuggestRosters(r), true);
-    } else {
-      html += `<div class="seed-round-label">Round ${r + 1} Lobbies</div><p class="seed-lobby-note">Enter all Game&nbsp;${r} scores below to generate suggested rosters for this round.</p>`;
     }
+    // If prior games aren't fully scored yet, show nothing — the next round's
+    // header/lobbies only appear once this round's K/D has been entered.
     break;
   }
   return html;
